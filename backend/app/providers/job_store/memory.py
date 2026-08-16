@@ -54,7 +54,7 @@ class MemoryJobStore:
         *,
         user_id: str,
         job_id: str,
-        lease_seconds: int = 120,
+        lease_seconds: int = 180,
     ) -> JobRecord | None:
         key = self._key(user_id, job_id)
         record = self._jobs.get(key)
@@ -75,6 +75,31 @@ class MemoryJobStore:
                 "attempts": record.attempts + 1,
                 "updated_at": now,
                 "lease_expires_at": now + timedelta(seconds=lease_seconds),
+                "last_error": None,
+            }
+        )
+        self._jobs[key] = updated
+        return updated
+
+    async def requeue_job(self, *, user_id: str, job_id: str) -> JobRecord:
+        key = self._key(user_id, job_id)
+        record = self._jobs.get(key)
+        if record is None:
+            raise KeyError(f"job not found: {job_id}")
+        if record.status == "succeeded":
+            return record
+        now = datetime.now(UTC)
+        if (
+            record.status == "running"
+            and record.lease_expires_at is not None
+            and record.lease_expires_at > now
+        ):
+            return record
+        updated = record.model_copy(
+            update={
+                "status": "queued",
+                "updated_at": now,
+                "lease_expires_at": None,
                 "last_error": None,
             }
         )

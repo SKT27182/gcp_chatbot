@@ -55,7 +55,7 @@ class _FakeStore:
 
 
 @pytest.mark.asyncio
-async def test_chat_enqueues_title_only_on_first_turn() -> None:
+async def test_chat_does_not_reenqueue_after_title_succeeded() -> None:
     queue = MemoryQueueClient()
     jobs = MemoryJobStore()
     settings = Settings(
@@ -77,6 +77,12 @@ async def test_chat_enqueues_title_only_on_first_turn() -> None:
     assert len(queue.published) == 1
     assert queue.published[0].job_id == title_job_id(first.session_id)
 
+    await jobs.complete_job(
+        user_id="u1",
+        job_id=title_job_id(first.session_id),
+        status="succeeded",
+        result_title="Hello",
+    )
     await service.chat(
         ChatRequest(message="Follow up", session_id=first.session_id),
         user_id="u1",
@@ -164,8 +170,96 @@ async def test_chat_enqueues_after_user_only_history() -> None:
     assert len(queue.published) == 1
     assert queue.published[0].job_id == title_job_id("s-retry")
 
+    await jobs.complete_job(
+        user_id="u1",
+        job_id=title_job_id("s-retry"),
+        status="succeeded",
+        result_title="Hello",
+    )
     await service.chat(
         ChatRequest(message="Follow up", session_id="s-retry"),
         user_id="u1",
     )
     assert len(queue.published) == 1
+
+
+class _FailOnceQueue:
+    def __init__(self) -> None:
+        self.published: list = []
+        self.calls = 0
+
+    async def publish(self, job) -> str:
+        self.calls += 1
+        if self.calls == 1:
+            raise RuntimeError("pubsub down")
+        self.published.append(job)
+        return "ok"
+
+
+@pytest.mark.asyncio
+async def test_chat_requeues_title_after_publish_failure() -> None:
+    """A later successful turn republishes if the first title publish failed."""
+    queue = _FailOnceQueue()
+    jobs = MemoryJobStore()
+    settings = Settings(
+        app_name="test",
+        environment="test",
+        litellm_model="gemini/gemini-2.0-flash",
+        litellm_api_key="x",
+        gcp_project_id="test",
+        jobs_enabled=True,
+    )
+    service = ChatService(
+        llm=_FakeLLM(),
+        store=_FakeStore(),
+        settings=settings,
+        title_jobs=TitleJobService(queue=queue, jobs=jobs),  # type: ignore[arg-type]
+    )
+
+    first = await service.chat(ChatRequest(message="Hello"), user_id="u1")
+    record = await jobs.get_job(user_id="u1", job_id=title_job_id(first.session_id))
+    assert record is not None
+    assert record.status == "failed"
+    assert queue.published == []
+
+    await service.chat(
+        ChatRequest(message="Follow up", session_id=first.session_id),
+        user_id="u1",
+    )
+    assert len(queue.published) == 1
+    assert queue.published[0].job_id == title_job_id(first.session_id)
+    record = await jobs.get_job(user_id="u1", job_id=title_job_id(first.session_id))
+    assert record is not None
+    assert record.status == "queued"
+
+
+@pytest.mark.asyncio
+async def test_chat_republishes_stranded_queued_title_job() -> None:
+    queue = MemoryQueueClient()
+    jobs = MemoryJobStore()
+    settings = Settings(
+        app_name="test",
+        environment="test",
+        litellm_model="gemini/gemini-2.0-flash",
+        litellm_api_key="x",
+        gcp_project_id="test",
+        jobs_enabled=True,
+    )
+    service = ChatService(
+        llm=_FakeLLM(),
+        store=_FakeStore(),
+        settings=settings,
+        title_jobs=TitleJobService(queue=queue, jobs=jobs),
+    )
+
+    first = await service.chat(ChatRequest(message="Hello"), user_id="u1")
+    assert len(queue.published) == 1
+    record = await jobs.get_job(user_id="u1", job_id=title_job_id(first.session_id))
+    assert record is not None
+    assert record.status == "queued"
+
+    await service.chat(
+        ChatRequest(message="Follow up", session_id=first.session_id),
+        user_id="u1",
+    )
+    assert len(queue.published) == 2

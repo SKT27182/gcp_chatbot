@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowUp, Loader2, Square } from "lucide-react"
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
+import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
 import { ChatSidebar } from "@/features/chat/ChatSidebar"
 import { MessageList } from "@/features/chat/MessageList"
 import { ModelPicker } from "@/features/chat/ModelPicker"
 import { deleteSession, getSession, listModels, listSessions, streamChat } from "@/lib/api"
 import { useAuthStore } from "@/stores/authStore"
 import { buildLocalSessionSummary, titleFromMessage, useChatStore } from "@/stores/chatStore"
+import { useChatPrefsStore } from "@/stores/chatPrefsStore"
 
 import { LandingPage } from "@/features/auth/LandingPage"
 import { EmailVerificationPage } from "@/features/auth/EmailVerificationPage"
@@ -15,24 +16,19 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-/** Poll until the worker-written LLM title replaces the local fallback (or give up). */
-async function waitForGeneratedTitle(
-  fallbackTitle: string,
-  opts: {
-    fetchSessions: () => Promise<void>
-    getTitle: () => string | undefined
-    signal?: AbortSignal
-  },
-): Promise<void> {
-  // Worker is usually fast; cover cold-start with a short backoff window.
+/** Poll until the worker writes title_source=llm (or give up). */
+async function waitForGeneratedTitle(opts: {
+  fetchSessions: () => Promise<void>
+  getTitleSource: () => string | null | undefined
+  signal?: AbortSignal
+}): Promise<void> {
   const delaysMs = [800, 1200, 2000, 3000, 4000, 5000]
   for (const delay of delaysMs) {
     if (opts.signal?.aborted) return
     await sleep(delay)
     if (opts.signal?.aborted) return
     await opts.fetchSessions()
-    const title = opts.getTitle()
-    if (title && title !== fallbackTitle && title !== "New chat") {
+    if (opts.getTitleSource() === "llm") {
       return
     }
   }
@@ -47,8 +43,6 @@ export function ChatPage() {
     messages,
     draft,
     sessions,
-    sidebarOpen,
-    selectedModel,
     setDraft,
     setSessionId,
     addMessage,
@@ -58,15 +52,19 @@ export function ChatPage() {
     setSessions,
     upsertSession,
     removeSession,
-    setSidebarOpen,
-    setSelectedModel,
     resetConversation,
+    clearUserState,
     loadConversation,
   } = useChatStore()
+  const sidebarOpen = useChatPrefsStore((s) => s.sidebarOpen)
+  const selectedModel = useChatPrefsStore((s) => s.selectedModel)
+  const setSidebarOpen = useChatPrefsStore((s) => s.setSidebarOpen)
+  const setSelectedModel = useChatPrefsStore((s) => s.setSelectedModel)
   const bottomRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const titlePollAbortRef = useRef<AbortController | null>(null)
+  const streamGenRef = useRef(0)
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null)
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -102,12 +100,31 @@ export function ChatPage() {
     }
   }, [sessionsQuery.data, setSessions])
 
+  const invalidateActiveStream = useCallback(() => {
+    streamGenRef.current += 1
+    abortRef.current?.abort()
+    titlePollAbortRef.current?.abort()
+    abortRef.current = null
+    titlePollAbortRef.current = null
+    setIsStreaming(false)
+  }, [])
+
+  const lastUidRef = useRef<string | null | undefined>(undefined)
   useEffect(() => {
-    if (!user) {
-      resetConversation()
-      setSessions([])
+    const uid = user?.uid ?? null
+    if (lastUidRef.current === undefined) {
+      lastUidRef.current = uid
+      if (!uid) {
+        clearUserState()
+      }
+      return
     }
-  }, [user, resetConversation, setSessions])
+    if (lastUidRef.current === uid) return
+    lastUidRef.current = uid
+    invalidateActiveStream()
+    clearUserState()
+    void queryClient.removeQueries({ queryKey: ["sessions"] })
+  }, [user?.uid, clearUserState, queryClient, invalidateActiveStream])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" })
@@ -115,6 +132,8 @@ export function ChatPage() {
 
   useEffect(() => {
     return () => {
+      streamGenRef.current += 1
+      abortRef.current?.abort()
       titlePollAbortRef.current?.abort()
     }
   }, [])
@@ -131,7 +150,6 @@ export function ChatPage() {
     const message = draft.trim()
     if (!message || isStreaming || !user) return
 
-    const isNewSession = !sessionId
     const fallbackTitle = titleFromMessage(message)
     setLoadError(null)
     setDraft("")
@@ -141,6 +159,8 @@ export function ChatPage() {
 
     const controller = new AbortController()
     abortRef.current = controller
+    const streamGen = streamGenRef.current
+    const streamIsCurrent = () => streamGen === streamGenRef.current
     let activeSessionId = sessionId
     let assistantText = ""
     let completed = false
@@ -152,6 +172,7 @@ export function ChatPage() {
         {
           signal: controller.signal,
           onSession: (id) => {
+            if (!streamIsCurrent()) return
             activeSessionId = id
             setSessionId(id)
             // User turn is already persisted on the server at this point.
@@ -160,13 +181,16 @@ export function ChatPage() {
               title: fallbackTitle,
               preview: "",
               updated_at: new Date().toISOString(),
+              title_source: "fallback",
             })
           },
           onToken: (chunk) => {
+            if (!streamIsCurrent()) return
             assistantText += chunk
             appendToLastAssistant(chunk)
           },
           onDone: (id) => {
+            if (!streamIsCurrent()) return
             completed = true
             activeSessionId = id
             setSessionId(id)
@@ -174,21 +198,23 @@ export function ChatPage() {
             upsertSession(buildLocalSessionSummary(id, message, assistantText || "…"))
             void queryClient.invalidateQueries({ queryKey: ["sessions"] })
 
-            // Title job is async — poll until the sidebar picks up the LLM title.
-            if (isNewSession) {
+            const titleSource = useChatStore
+              .getState()
+              .sessions.find((s) => s.session_id === id)?.title_source
+            if (titleSource !== "llm") {
               titlePollAbortRef.current?.abort()
               const poll = new AbortController()
               titlePollAbortRef.current = poll
-              void waitForGeneratedTitle(fallbackTitle, {
+              void waitForGeneratedTitle({
                 signal: poll.signal,
                 fetchSessions: refreshSessions,
-                getTitle: () =>
-                  useChatStore.getState().sessions.find((s) => s.session_id === id)?.title,
+                getTitleSource: () =>
+                  useChatStore.getState().sessions.find((s) => s.session_id === id)?.title_source,
               })
             }
           },
           onError: (detail) => {
-            // Option B: show error inline in the assistant bubble (UI-only).
+            if (!streamIsCurrent()) return
             replaceLastAssistant({
               content: detail || "Failed to generate a reply. Please try again.",
               status: "error",
@@ -198,6 +224,7 @@ export function ChatPage() {
         selectedModel,
       )
     } catch (error) {
+      if (!streamIsCurrent()) return
       if ((error as Error).name === "AbortError") {
         if (!assistantText) {
           removeLastEmptyAssistant()
@@ -211,16 +238,18 @@ export function ChatPage() {
       }
     } finally {
       setIsStreaming(false)
-      abortRef.current = null
-      if (activeSessionId && !completed) {
-        // Refresh sidebar after abort/error — user message is in Firestore.
-        upsertSession({
-          session_id: activeSessionId,
-          title: fallbackTitle,
-          preview: assistantText ? titleFromMessage(assistantText) : "",
-          updated_at: new Date().toISOString(),
-        })
-        void queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      if (streamIsCurrent()) {
+        abortRef.current = null
+        if (activeSessionId && !completed) {
+          // Refresh sidebar after abort/error — user message is in Firestore.
+          upsertSession({
+            session_id: activeSessionId,
+            title: fallbackTitle,
+            preview: assistantText ? titleFromMessage(assistantText) : "",
+            updated_at: new Date().toISOString(),
+          })
+          void queryClient.invalidateQueries({ queryKey: ["sessions"] })
+        }
       }
     }
   }
@@ -244,6 +273,7 @@ export function ChatPage() {
 
   async function handleSelectSession(id: string) {
     if (!user || id === sessionId || loadingSessionId) return
+    invalidateActiveStream()
     setLoadError(null)
     setLoadingSessionId(id)
     try {
@@ -264,8 +294,7 @@ export function ChatPage() {
   }
 
   function handleNewChat() {
-    abortRef.current?.abort()
-    titlePollAbortRef.current?.abort()
+    invalidateActiveStream()
     resetConversation()
     setLoadError(null)
     if (window.matchMedia("(max-width: 767px)").matches) {

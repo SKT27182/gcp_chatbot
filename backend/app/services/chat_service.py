@@ -29,6 +29,16 @@ def _sse(event: dict) -> str:
     return f"data: {json.dumps(event, default=str)}\n\n"
 
 
+def _stream_error_event(exc: BaseException) -> dict[str, str]:
+    """Client-safe SSE error. Internal exception text stays in logs only."""
+    code = "empty_response" if "empty" in str(exc).lower() else "llm_failed"
+    return {
+        "type": "error",
+        "code": code,
+        "detail": "Failed to stream chat reply",
+    }
+
+
 class ChatService:
     def __init__(
         self,
@@ -48,9 +58,8 @@ class ChatService:
         *,
         session_id: str,
         user_id: str | None,
-        is_first_assistant: bool,
     ) -> None:
-        if not is_first_assistant or not user_id or self._title_jobs is None:
+        if not user_id or self._title_jobs is None:
             return
         if not self._settings.jobs_enabled:
             return
@@ -70,7 +79,6 @@ class ChatService:
             limit=self._settings.chat_history_limit,
             user_id=user_id,
         )
-        is_first_assistant = not any(m.role == "assistant" for m in history)
 
         user_message = ChatMessage(
             role="user",
@@ -99,7 +107,6 @@ class ChatService:
         await self._maybe_enqueue_title(
             session_id=session_id,
             user_id=user_id,
-            is_first_assistant=is_first_assistant,
         )
 
         return ChatResponse(session_id=session_id, reply=reply_text)
@@ -128,7 +135,6 @@ class ChatService:
                 limit=self._settings.chat_history_limit,
                 user_id=user_id,
             )
-            is_first_assistant = not any(m.role == "assistant" for m in history)
             user_message = ChatMessage(
                 role="user",
                 content=request.message,
@@ -164,13 +170,12 @@ class ChatService:
             await self._maybe_enqueue_title(
                 session_id=session_id,
                 user_id=user_id,
-                is_first_assistant=is_first_assistant,
             )
             yield _sse({"type": "done", "session_id": session_id})
         except Exception as exc:
             logger.exception("Chat stream failed session_id=%s", session_id)
             # UI-only error: do not append assistant/error text to Firestore.
-            yield _sse({"type": "error", "detail": str(exc) or "Failed to stream chat reply"})
+            yield _sse(_stream_error_event(exc))
 
     async def get_history(
         self,

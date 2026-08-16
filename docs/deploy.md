@@ -13,7 +13,7 @@ firebase login
 ```
 
 4. Root `.env`: app + GCP settings (see `.env.example`). Terraform tfvars stay small (`project_id` / `region` / `environment`).
-5. APIs are enabled by **Terraform** on `make tf-apply`. No bootstrap script.
+5. APIs are enabled by **Terraform** on `make tf-bootstrap` (first create) or `make tf-apply` (later).
 6. Firebase Hosting is **CLI-only** (not Terraform):
    ```bash
    firebase login          # once per machine
@@ -47,15 +47,16 @@ infra/terraform/gcp/
 make tf-init
 # copy terraform.tfvars.example → terraform.tfvars
 # set project_id (+ region/environment if needed)
-make tf-plan
-make tf-apply
+make tf-bootstrap    # first create only (hello Cloud Run placeholder)
+make tf-plan         # uses the live Cloud Run image; fails if nothing is deployed yet
+make tf-apply        # keeps the live digest + root .env app knobs
 ```
 
-`terraform.tfvars` is infra-only. App env (`LITELLM_MODEL`, `GCP_LOCATION`, …) lives in root `.env` and is passed on `make deploy-backend` as `additional_env_vars`. CORS: localhost + Hosting URLs from `GCP_PROJECT_ID` are automatic.
+`terraform.tfvars` is infra-only. App env (`LITELLM_MODEL`, `GCP_LOCATION`, …) lives in root `.env` and is passed on `make deploy-backend` **and** `make tf-apply` as `additional_env_vars`. `JOBS_ENABLED` / `PUBSUB_TOPIC` / `JOB_LEASE_SECONDS` are Terraform-owned on Cloud Run and are **not** taken from `.env`. CORS: localhost + Hosting URLs from `GCP_PROJECT_ID` are automatic.
 
-Suggested order: APIs + placeholder Cloud Run (`make tf-apply`, hello image so the services exist) → first real image (`make deploy-backend`) → Pub/Sub push subscription is already in the same Terraform → `firebase deploy` for Hosting.
+Suggested order: APIs + placeholder Cloud Run (`make tf-bootstrap`) → first real image (`make deploy-backend`) → Pub/Sub push subscription is already in the same Terraform → `firebase deploy` for Hosting.
 
-First `make tf-apply` uses Cloud Run’s public `hello` image (`cloud_run_image` default) so API + worker can be created before Artifact Registry has a digest. The worker does **not** override container `command` on that placeholder (hello has no `uvicorn`). `make deploy-backend` then pins the real image and starts the worker with `/app/.venv/bin/uvicorn app.worker.main:app` — Cloud Run `command` is resolved against a default PATH, not the image `PATH`.
+`cloud_run_image` has **no hello default**. A bare `terraform apply` would otherwise replace a digest-pinned revision with Cloud Run's public hello image and wipe `additional_env_vars`. First create is `make tf-bootstrap` (hello, refused if a real image is already live). `gcloud run services describe` failures other than NOT_FOUND are fatal — auth/network errors must not look like “service missing”. Later `make tf-apply` reads the currently deployed API image. `make deploy-backend` pins a new Artifact Registry digest. The worker does **not** override container `command` on the hello placeholder (it has no `uvicorn`). After a real image, Terraform starts the worker with `/app/.venv/bin/uvicorn app.worker.main:app` — Cloud Run `command` is resolved against a default PATH, not the image `PATH`. `make tf-destroy` will not apply hello over a live service if describe fails.
 
 ### Cost labels
 
@@ -83,7 +84,7 @@ Firebase Hosting spend still shows under Firebase/Hosting product lines (not `la
 
 ## Backend (Cloud Run API + worker)
 
-Dockerfile: `uv sync --frozen`, port **8080**, default CMD uvicorn API. Worker uses the **same image**; after `make deploy-backend`, Terraform sets `command` to `/app/.venv/bin/uvicorn` (Cloud Run does not search the image `PATH` for `command`) and `args` to `app.worker.main:app --host 0.0.0.0 --port 8080`. First `make tf-apply` leaves that override off so the hello placeholder can listen on 8080.
+Dockerfile: `uv sync --frozen`, port **8080**, default CMD uvicorn API. Worker uses the **same image**; after `make deploy-backend`, Terraform sets `command` to `/app/.venv/bin/uvicorn` (Cloud Run does not search the image `PATH` for `command`) and `args` to `app.worker.main:app --host 0.0.0.0 --port 8080`. `make tf-bootstrap` leaves that override off so the hello placeholder can listen on 8080.
 
 `make deploy-backend` **builds on this machine** (`docker buildx --platform linux/amd64 --provenance=false --sbom=false --push`) and pins the Artifact Registry digest so Cloud Run rolls. Apple Silicon still needs those amd64 buildx flags on the local path; a default `docker build` is arm64 and Cloud Run rejects the OCI index.
 
@@ -95,7 +96,7 @@ make deploy-backend BUILD=gcp    # uploads backend/ only (see backend/.gcloudign
 make show-outputs
 ```
 
-`BUILD=gcp` is not a git push of the monorepo. Cloud Build zips `backend/` (minus `.venv`, tests, `.env`) to a GCS source bucket, then pushes the image to Artifact Registry. First Cloud Build needs `make tf-apply` (Cloud Build API + Artifact Registry writer IAM). Local `make build-backend` remains a no-push local tag.
+`BUILD=gcp` is not a git push of the monorepo. Cloud Build zips `backend/` (minus `.venv`, tests, `.env`) to a GCS source bucket, then pushes the image to Artifact Registry. First Cloud Build needs `make tf-bootstrap` (Cloud Build API + Artifact Registry writer IAM). Local `make build-backend` remains a no-push local tag.
 
 Cloud Run gets:
 - **Infra env from Terraform:** `GCP_PROJECT_ID`, `FIRESTORE_DATABASE`, `JOBS_ENABLED=true`, `PUBSUB_TOPIC=chat-jobs`, labels, secrets mounts
@@ -104,7 +105,7 @@ Cloud Run gets:
 
 API Cloud Run stays **publicly invokable** for the SPA; Phase 2 locks chat/session routes with **Firebase Auth** (Bearer ID tokens). Request timeout defaults to `300s` for SSE.
 
-Worker Cloud Run is **private**. Pub/Sub pushes to `/internal/pubsub/title` with an OIDC token from `gcp-chatbot-pubsub-push`. Set `audience` to the worker **service URI** (no path) — Cloud Run IAM checks `aud` against the origin, not `/internal/pubsub/title`. Failed deliveries retry then land on `chat-jobs-dlq`. Ack deadline is 120s (same as worker timeout / job lease). The worker returns **503** when a lease is held so Pub/Sub does not ACK a still-running job.
+Worker Cloud Run is **private**. Pub/Sub pushes to `/internal/pubsub/title` with an OIDC token from `gcp-chatbot-pubsub-push`. Set `audience` to the worker **service URI** (no path) — Cloud Run IAM checks `aud` against the origin, not `/internal/pubsub/title`. Failed deliveries retry then land on `chat-jobs-dlq`. Timing is staggered: worker timeout **90s** < ack deadline **120s** < job lease **180s** (`JOB_LEASE_SECONDS` on Cloud Run). `max_delivery_attempts` is **20**. The worker returns **503** when a lease is held so Pub/Sub does not ACK a still-running job. Permanent failures (deleted session) return **200** `failed_permanent` so they do not consume the DLQ budget.
 
 `LITELLM_API_KEY` is mounted from Secret Manager when using API-key models (not plain `--set-env-vars`). Skip for `vertex_ai/*`. Firebase Auth does **not** use `make push-secrets`.
 
@@ -113,7 +114,7 @@ Worker Cloud Run is **private**. Pub/Sub pushes to `/internal/pubsub/title` with
 1. After the first successful assistant turn, the API publishes `{ job_id: title:{session_id}, … }` to `chat-jobs`.
 2. Push subscription invokes the worker with OIDC `audience` = worker service URI; job status is stored under `users/{uid}/jobs/{job_id}`.
 3. Worker writes the LLM title onto `users/{uid}/sessions/{session_id}` (`title_source=llm`).
-4. Duplicate deliveries ACK with 200 once status is `succeeded`. A live lease returns 503 so Pub/Sub retries.
+4. Duplicate deliveries ACK with 200 once status is `succeeded`. A live lease returns 503 so Pub/Sub retries. A deleted session ACKs with 200 `failed_permanent`. A later chat turn republishes a stranded `queued` job and requeues a `failed` job before publish.
 
 Smoke after deploy: send a first message in a new chat → check Cloud Logging for the worker → confirm the sidebar title updates on the next session list refresh.
 
@@ -188,12 +189,13 @@ make push-secrets
 ### Deploy flow
 
 ```bash
-make tf-apply        # APIs + SA, Firestore, secrets, Cloud Run (copy terraform.tfvars.example first)
+make tf-bootstrap    # first create: APIs + SA, Firestore, secrets, hello Cloud Run
 make push-secrets    # .env LITELLM_API_KEY → Secret Manager (skip if Vertex-only)
 make deploy-backend          # local docker buildx --push + terraform apply
 # make deploy-backend BUILD=gcp  # optional: Cloud Build in GCP instead of local Docker
 make show-outputs    # paste VITE_API_BASE_URL into frontend/.env
 make deploy-frontend # Firebase CLI (auto ensure-firebase)
+# later infra-only changes: make tf-apply  (keeps the live image digest)
 ```
 
 ### Teardown (stop cost)

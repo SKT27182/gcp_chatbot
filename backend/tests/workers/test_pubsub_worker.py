@@ -172,3 +172,78 @@ def test_worker_push_skipped_lease_returns_503(worker_client: TestClient) -> Non
     response = worker_client.post("/internal/pubsub/title", json=_push_body(envelope))
     assert response.status_code == 503
     assert "lease held" in response.json()["detail"]
+
+
+def test_worker_push_failure_hides_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _BoomLLM:
+        async def generate(self, messages, *, system_instruction=None, model=None) -> str:
+            raise RuntimeError("secret vertex quota project-123")
+
+        async def generate_stream(self, messages, *, system_instruction=None, model=None):
+            raise RuntimeError("secret vertex quota project-123")
+            yield ""  # pragma: no cover
+
+    store = _FakeStore()
+    jobs = MemoryJobStore()
+    settings = Settings(
+        app_name="test-api",
+        environment="test",
+        log_level="WARNING",
+        litellm_model="gemini/gemini-2.0-flash",
+        litellm_api_key="test-key",
+        gcp_project_id="test-project",
+        jobs_enabled=True,
+        auth_disabled=True,
+    )
+    monkeypatch.setattr("app.worker.main.create_llm_client", lambda _s: _BoomLLM())
+    monkeypatch.setattr("app.worker.main.create_chat_store", lambda _s: store)
+    monkeypatch.setattr("app.worker.main.create_job_store", lambda _s: jobs)
+    app = create_worker_app(settings)
+    envelope = JobEnvelope(
+        job_id=title_job_id("sess-boom"),
+        job_type="generate_session_title",
+        user_id="user-1",
+        payload=GenerateSessionTitlePayload(session_id="sess-boom"),
+        created_at=datetime.now(UTC),
+    )
+    with TestClient(app) as client:
+        response = client.post("/internal/pubsub/title", json=_push_body(envelope))
+    assert response.status_code == 500
+    assert response.json()["detail"] == "title job failed"
+    assert "secret" not in response.text
+    assert "project-123" not in response.text
+
+
+def test_worker_push_missing_session_acks_permanent(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _GoneStore(_FakeStore):
+        async def update_session_title(self, session_id, title, *, user_id=None) -> bool:
+            _ = session_id, title, user_id
+            return False
+
+    store = _GoneStore()
+    jobs = MemoryJobStore()
+    settings = Settings(
+        app_name="test-api",
+        environment="test",
+        log_level="WARNING",
+        litellm_model="gemini/gemini-2.0-flash",
+        litellm_api_key="test-key",
+        gcp_project_id="test-project",
+        jobs_enabled=True,
+        auth_disabled=True,
+    )
+    monkeypatch.setattr("app.worker.main.create_llm_client", lambda _s: _FakeLLM())
+    monkeypatch.setattr("app.worker.main.create_chat_store", lambda _s: store)
+    monkeypatch.setattr("app.worker.main.create_job_store", lambda _s: jobs)
+    app = create_worker_app(settings)
+    envelope = JobEnvelope(
+        job_id=title_job_id("sess-gone"),
+        job_type="generate_session_title",
+        user_id="user-1",
+        payload=GenerateSessionTitlePayload(session_id="sess-gone"),
+        created_at=datetime.now(UTC),
+    )
+    with TestClient(app) as client:
+        response = client.post("/internal/pubsub/title", json=_push_body(envelope))
+    assert response.status_code == 200
+    assert response.json()["status"] == "failed_permanent"

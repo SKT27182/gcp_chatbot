@@ -26,7 +26,7 @@ def test_sanitize_title_strips_quotes_and_truncates() -> None:
 
 
 @pytest.mark.asyncio
-async def test_enqueue_title_publishes_once() -> None:
+async def test_enqueue_title_republishes_queued_until_succeeded() -> None:
     queue = MemoryQueueClient()
     jobs = MemoryJobStore()
     service = TitleJobService(queue=queue, jobs=jobs)
@@ -40,8 +40,10 @@ async def test_enqueue_title_publishes_once() -> None:
     assert queue.published[0].job_type == "generate_session_title"
     assert queue.published[0].payload.session_id == "s1"
 
-    # Second enqueue while still queued still publishes (worker dedupes by lease/status).
-    # Mark succeeded so enqueue short-circuits.
+    queued_again = await service.enqueue_generate_title(user_id="u1", session_id="s1")
+    assert queued_again == job_id
+    assert len(queue.published) == 2
+
     await jobs.complete_job(
         user_id="u1",
         job_id=job_id,
@@ -50,7 +52,7 @@ async def test_enqueue_title_publishes_once() -> None:
     )
     again = await service.enqueue_generate_title(user_id="u1", session_id="s1")
     assert again == job_id
-    assert len(queue.published) == 1
+    assert len(queue.published) == 2
 
 
 @pytest.mark.asyncio
@@ -67,6 +69,38 @@ async def test_enqueue_publish_failure_marks_failed() -> None:
     assert record is not None
     assert record.status == "failed"
     assert record.last_error == "publish_failed"
+
+
+@pytest.mark.asyncio
+async def test_enqueue_retries_after_publish_failure() -> None:
+    class _FailThenOkQueue:
+        def __init__(self) -> None:
+            self.published: list[JobEnvelope] = []
+            self.calls = 0
+
+        async def publish(self, job: JobEnvelope) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("pubsub down")
+            self.published.append(job)
+            return "ok"
+
+    jobs = MemoryJobStore()
+    queue = _FailThenOkQueue()
+    service = TitleJobService(queue=queue, jobs=jobs)  # type: ignore[arg-type]
+    first = await service.enqueue_generate_title(user_id="u1", session_id="s-retry")
+    assert first is None
+    record = await jobs.get_job(user_id="u1", job_id=title_job_id("s-retry"))
+    assert record is not None
+    assert record.status == "failed"
+
+    again = await service.enqueue_generate_title(user_id="u1", session_id="s-retry")
+    assert again == title_job_id("s-retry")
+    assert len(queue.published) == 1
+    record = await jobs.get_job(user_id="u1", job_id=title_job_id("s-retry"))
+    assert record is not None
+    assert record.status == "queued"
+    assert record.last_error is None
 
 
 class _FakeLLM:
@@ -267,3 +301,61 @@ async def test_processor_skipped_when_lease_held() -> None:
     assert claimed is not None
     assert await processor.process(envelope) == "skipped"
     assert "s-lease" not in store.titles
+
+
+@pytest.mark.asyncio
+async def test_requeue_job_sets_queued_and_skips_succeeded() -> None:
+    jobs = MemoryJobStore()
+    job_id = title_job_id("s-requeue")
+    await jobs.create_job(
+        job_id=job_id,
+        job_type="generate_session_title",
+        user_id="u1",
+        session_id="s-requeue",
+    )
+    await jobs.complete_job(user_id="u1", job_id=job_id, status="failed", error="boom")
+    queued = await jobs.requeue_job(user_id="u1", job_id=job_id)
+    assert queued.status == "queued"
+    assert queued.last_error is None
+
+    await jobs.complete_job(user_id="u1", job_id=job_id, status="succeeded", result_title="Keep")
+    again = await jobs.requeue_job(user_id="u1", job_id=job_id)
+    assert again.status == "succeeded"
+    assert again.result_title == "Keep"
+
+
+@pytest.mark.asyncio
+async def test_processor_missing_session_is_permanent() -> None:
+    class _GoneStore(_FakeStore):
+        async def update_session_title(self, session_id, title, *, user_id=None) -> bool:
+            _ = session_id, title, user_id
+            return False
+
+    jobs = MemoryJobStore()
+    store = _GoneStore()
+    settings = Settings(
+        app_name="test",
+        environment="test",
+        litellm_model="gemini/gemini-2.0-flash",
+        litellm_api_key="x",
+        gcp_project_id="test",
+        jobs_enabled=True,
+    )
+    processor = TitleJobProcessor(
+        jobs=jobs,
+        store=store,
+        generator=TitleGenerator(llm=_FakeLLM(), store=store),
+        settings=settings,
+    )
+    envelope = JobEnvelope(
+        job_id=title_job_id("s-gone"),
+        job_type="generate_session_title",
+        user_id="u1",
+        payload=GenerateSessionTitlePayload(session_id="s-gone"),
+        created_at=datetime.now(UTC),
+    )
+    assert await processor.process(envelope) == "failed_permanent"
+    record = await jobs.get_job(user_id="u1", job_id=envelope.job_id)
+    assert record is not None
+    assert record.status == "failed"
+    assert record.last_error == "session_not_found"

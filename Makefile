@@ -23,7 +23,7 @@ export BUILD
 	dev dev-backend dev-frontend dev-worker \
 	test test-backend build build-frontend build-backend \
 	deploy deploy-backend deploy-frontend ensure-firebase show-outputs push-secrets \
-	tf-init tf-plan tf-apply tf-destroy delete-project lint
+	tf-init tf-bootstrap tf-plan tf-apply tf-destroy delete-project lint
 
 help: ## Show this help
 	@echo "GCP Chatbot Make targets"
@@ -39,7 +39,7 @@ help: ## Show this help
 	@echo "  VITE_API_BASE_URL (frontend/.env — set Cloud Run URL after make show-outputs)"
 	@echo "  LITELLM_API_KEY  (root .env — API-key models only; skip for vertex_ai/*)"
 	@echo "  LITELLM_MODEL    (root .env — local + Cloud Run via deploy-backend)"
-	@echo "  JOBS_ENABLED     (Phase 3 title jobs; Cloud Run defaults true via Terraform)"
+	@echo "  JOBS_ENABLED     (local title jobs only; Cloud Run always true via Terraform)"
 	@echo "  Local Firestore: gcloud auth application-default login (or SA JSON path)"
 	@echo ""
 	@echo "Active project: $(or $(GCP_PROJECT_ID),<none>)"
@@ -138,11 +138,14 @@ TF_DIR := $(ROOT)/infra/terraform/gcp/envs/dev
 tf-init: ## terraform init (envs/dev)
 	cd $(TF_DIR) && terraform init
 
-tf-plan: ## terraform plan (envs/dev; inits first)
-	cd $(TF_DIR) && terraform init -input=false && terraform plan
+tf-bootstrap: ## First terraform apply — hello Cloud Run placeholder (refuses if a real image is live)
+	$(ROOT)/scripts/tf.sh apply --bootstrap
 
-tf-apply: ## terraform apply (envs/dev; inits first)
-	cd $(TF_DIR) && terraform init -input=false && terraform apply
+tf-plan: ## terraform plan using the live Cloud Run image + root .env app knobs
+	$(ROOT)/scripts/tf.sh plan
+
+tf-apply: ## terraform apply without replacing a live image with hello
+	$(ROOT)/scripts/tf.sh apply
 
 tf-destroy: ## Destroy Terraform infra + disable Firebase Hosting (keeps GCP project)
 ifeq ($(strip $(GCP_PROJECT_ID)),)

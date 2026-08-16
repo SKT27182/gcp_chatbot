@@ -33,11 +33,18 @@ class JobStore(Protocol):
         *,
         user_id: str,
         job_id: str,
-        lease_seconds: int = 120,
+        lease_seconds: int = 180,
     ) -> JobRecord | None:
         """Atomically claim a job for processing.
 
         Returns the claimed record, or None if already succeeded / leased by another worker.
+        """
+        ...
+
+    async def requeue_job(self, *, user_id: str, job_id: str) -> JobRecord:
+        """Move a failed or stranded job back to queued.
+
+        Succeeded jobs and jobs with a live lease are left unchanged.
         """
         ...
 

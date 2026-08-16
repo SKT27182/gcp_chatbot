@@ -1,5 +1,4 @@
 import { create } from "zustand"
-import { persist } from "zustand/middleware"
 import type { ChatMessage, SessionSummary } from "@/lib/api"
 
 type ChatState = {
@@ -7,8 +6,6 @@ type ChatState = {
   messages: ChatMessage[]
   draft: string
   sessions: SessionSummary[]
-  sidebarOpen: boolean
-  selectedModel: string | null
   setDraft: (value: string) => void
   setSessionId: (sessionId: string | null) => void
   setMessages: (messages: ChatMessage[]) => void
@@ -20,122 +17,111 @@ type ChatState = {
   upsertSession: (session: SessionSummary) => void
   removeSession: (sessionId: string) => void
   patchSession: (sessionId: string, patch: Partial<SessionSummary>) => void
-  setSidebarOpen: (open: boolean) => void
-  setSelectedModel: (model: string) => void
   resetConversation: () => void
+  clearUserState: () => void
   loadConversation: (sessionId: string, messages: ChatMessage[]) => void
 }
 
+const TITLE_MAX_LEN = 60
+
 function titleFromMessage(message: string): string {
   const cleaned = message.trim().replace(/\s+/g, " ")
-  if (cleaned.length <= 48) return cleaned || "New chat"
-  return `${cleaned.slice(0, 47)}…`
+  if (cleaned.length <= TITLE_MAX_LEN) return cleaned || "New chat"
+  return `${cleaned.slice(0, TITLE_MAX_LEN - 1)}…`
 }
 
-export const useChatStore = create<ChatState>()(
-  persist(
-    (set) => ({
+if (typeof localStorage !== "undefined") {
+  localStorage.removeItem("gcp-chatbot-session")
+}
+
+export const useChatStore = create<ChatState>()((set) => ({
+  sessionId: null,
+  messages: [],
+  draft: "",
+  sessions: [],
+  setDraft: (draft) => set({ draft }),
+  setSessionId: (sessionId) => set({ sessionId }),
+  setMessages: (messages) => set({ messages }),
+  addMessage: (message) =>
+    set((state) => ({
+      messages: [...state.messages, message],
+    })),
+  appendToLastAssistant: (chunk) =>
+    set((state) => {
+      const messages = [...state.messages]
+      const last = messages[messages.length - 1]
+      if (!last || last.role !== "assistant") {
+        messages.push({ role: "assistant", content: chunk, status: "streaming" })
+      } else {
+        messages[messages.length - 1] = {
+          ...last,
+          content: last.content + chunk,
+          status: "streaming",
+        }
+      }
+      return { messages }
+    }),
+  replaceLastAssistant: (patch) =>
+    set((state) => {
+      const messages = [...state.messages]
+      const last = messages[messages.length - 1]
+      if (!last || last.role !== "assistant") return state
+      messages[messages.length - 1] = { ...last, ...patch }
+      return { messages }
+    }),
+  removeLastEmptyAssistant: () =>
+    set((state) => {
+      const last = state.messages[state.messages.length - 1]
+      if (!last || last.role !== "assistant" || last.content) return state
+      return { messages: state.messages.slice(0, -1) }
+    }),
+  setSessions: (sessions) => set({ sessions }),
+  upsertSession: (session) =>
+    set((state) => {
+      const existing = state.sessions.find((s) => s.session_id === session.session_id)
+      const merged: SessionSummary = {
+        ...session,
+        title: existing?.title || session.title,
+        title_source: existing?.title_source || session.title_source,
+      }
+      const rest = state.sessions.filter((s) => s.session_id !== session.session_id)
+      return {
+        sessions: [merged, ...rest].sort((a, b) => {
+          const at = a.updated_at ? Date.parse(a.updated_at) : 0
+          const bt = b.updated_at ? Date.parse(b.updated_at) : 0
+          return bt - at
+        }),
+      }
+    }),
+  removeSession: (sessionId) =>
+    set((state) => ({
+      sessions: state.sessions.filter((s) => s.session_id !== sessionId),
+      ...(state.sessionId === sessionId ? { sessionId: null, messages: [], draft: "" } : {}),
+    })),
+  patchSession: (sessionId, patch) =>
+    set((state) => ({
+      sessions: state.sessions.map((s) => (s.session_id === sessionId ? { ...s, ...patch } : s)),
+    })),
+  resetConversation: () =>
+    set({
+      sessionId: null,
+      messages: [],
+      draft: "",
+    }),
+  clearUserState: () =>
+    set({
       sessionId: null,
       messages: [],
       draft: "",
       sessions: [],
-      sidebarOpen: true,
-      selectedModel: null,
-      setDraft: (draft) => set({ draft }),
-      setSessionId: (sessionId) => set({ sessionId }),
-      setMessages: (messages) => set({ messages }),
-      addMessage: (message) =>
-        set((state) => ({
-          messages: [...state.messages, message],
-        })),
-      appendToLastAssistant: (chunk) =>
-        set((state) => {
-          const messages = [...state.messages]
-          const last = messages[messages.length - 1]
-          if (!last || last.role !== "assistant") {
-            messages.push({ role: "assistant", content: chunk, status: "streaming" })
-          } else {
-            messages[messages.length - 1] = {
-              ...last,
-              content: last.content + chunk,
-              status: "streaming",
-            }
-          }
-          return { messages }
-        }),
-      replaceLastAssistant: (patch) =>
-        set((state) => {
-          const messages = [...state.messages]
-          const last = messages[messages.length - 1]
-          if (!last || last.role !== "assistant") return state
-          messages[messages.length - 1] = { ...last, ...patch }
-          return { messages }
-        }),
-      removeLastEmptyAssistant: () =>
-        set((state) => {
-          const last = state.messages[state.messages.length - 1]
-          if (!last || last.role !== "assistant" || last.content) return state
-          return { messages: state.messages.slice(0, -1) }
-        }),
-      setSessions: (sessions) => set({ sessions }),
-      upsertSession: (session) =>
-        set((state) => {
-          const existing = state.sessions.find((s) => s.session_id === session.session_id)
-          // Keep an existing sidebar title on follow-up upserts (local optimistic
-          // titles use the latest user message). Server refreshes use setSessions.
-          const merged: SessionSummary = {
-            ...session,
-            title: existing?.title || session.title,
-          }
-          const rest = state.sessions.filter((s) => s.session_id !== session.session_id)
-          return {
-            sessions: [merged, ...rest].sort((a, b) => {
-              const at = a.updated_at ? Date.parse(a.updated_at) : 0
-              const bt = b.updated_at ? Date.parse(b.updated_at) : 0
-              return bt - at
-            }),
-          }
-        }),
-      removeSession: (sessionId) =>
-        set((state) => ({
-          sessions: state.sessions.filter((s) => s.session_id !== sessionId),
-          ...(state.sessionId === sessionId
-            ? { sessionId: null, messages: [], draft: "" }
-            : {}),
-        })),
-      patchSession: (sessionId, patch) =>
-        set((state) => ({
-          sessions: state.sessions.map((s) =>
-            s.session_id === sessionId ? { ...s, ...patch } : s,
-          ),
-        })),
-      setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
-      setSelectedModel: (selectedModel) => set({ selectedModel }),
-      resetConversation: () =>
-        set({
-          sessionId: null,
-          messages: [],
-          draft: "",
-        }),
-      loadConversation: (sessionId, messages) =>
-        set({
-          sessionId,
-          messages,
-          draft: "",
-        }),
     }),
-    {
-      name: "gcp-chatbot-session",
-      partialize: (state) => ({
-        sessionId: state.sessionId,
-        messages: state.messages,
-        sessions: state.sessions,
-        sidebarOpen: state.sidebarOpen,
-        selectedModel: state.selectedModel,
-      }),
-    },
-  ),
-)
+  loadConversation: (sessionId, messages) =>
+    set({
+      sessionId,
+      messages,
+      draft: "",
+    }),
+}))
 
 export function buildLocalSessionSummary(
   sessionId: string,
@@ -147,6 +133,7 @@ export function buildLocalSessionSummary(
     title: titleFromMessage(userMessage),
     preview: titleFromMessage(assistantReply),
     updated_at: new Date().toISOString(),
+    title_source: "fallback",
   }
 }
 

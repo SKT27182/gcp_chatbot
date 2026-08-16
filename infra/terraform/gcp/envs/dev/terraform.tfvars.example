@@ -4,5 +4,9 @@ environment = "dev"
 
 # Optional overrides (defaults in variables.tf):
 # app_name = "chatbot"
-# cloud_run_image is set by make deploy-backend (-var), not required here
+# cloud_run_image and additional_env_vars are required -var inputs:
+#   make tf-bootstrap   → hello placeholder (first create only)
+#   make tf-apply       → currently deployed Cloud Run digest + root .env app knobs
+#   make deploy-backend → newly built digest + root .env app knobs
+# Do not put JOBS_ENABLED / PUBSUB_TOPIC here — Terraform sets those on Cloud Run.
 # secret_ids = ["litellm-api-key"]  # values via make push-secrets (API-key models only)

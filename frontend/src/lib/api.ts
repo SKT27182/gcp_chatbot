@@ -12,11 +12,14 @@ export type ChatResponse = {
   reply: string
 }
 
+export type TitleSource = "fallback" | "llm"
+
 export type SessionSummary = {
   session_id: string
   title: string
   preview: string
   updated_at: string | null
+  title_source?: TitleSource | null
 }
 
 export type SessionHistoryResponse = {
@@ -28,7 +31,7 @@ export type StreamChatHandlers = {
   onSession?: (sessionId: string) => void
   onToken?: (content: string) => void
   onDone?: (sessionId: string) => void
-  onError?: (detail: string) => void
+  onError?: (detail: string, code?: string) => void
   signal?: AbortSignal
 }
 
@@ -98,6 +101,39 @@ export async function postChat(
   return response.json() as Promise<ChatResponse>
 }
 
+function dispatchSsePart(part: string, handlers: StreamChatHandlers): void {
+  const dataLine = part
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .find((line) => line.startsWith("data:"))
+  if (!dataLine) return
+  const raw = dataLine.slice(5).trim()
+  if (!raw || raw === "[DONE]") return
+  let event: {
+    type?: string
+    session_id?: string
+    content?: string
+    detail?: string
+    code?: string
+  }
+  try {
+    event = JSON.parse(raw) as typeof event
+  } catch {
+    return
+  }
+  if (event.type === "session" && event.session_id) {
+    handlers.onSession?.(event.session_id)
+  } else if (event.type === "token" && event.content) {
+    handlers.onToken?.(event.content)
+  } else if (event.type === "done" && event.session_id) {
+    handlers.onDone?.(event.session_id)
+  } else if (event.type === "error") {
+    const detail = event.detail || "Failed to stream chat reply"
+    handlers.onError?.(detail, event.code)
+    throw new Error(detail)
+  }
+}
+
 export async function streamChat(
   message: string,
   sessionId: string | null,
@@ -135,31 +171,13 @@ export async function streamChat(
     buffer = parts.pop() ?? ""
 
     for (const part of parts) {
-      const dataLine = part
-        .split("\n")
-        .map((line) => line.trimEnd())
-        .find((line) => line.startsWith("data:"))
-      if (!dataLine) continue
-      const raw = dataLine.slice(5).trim()
-      if (!raw || raw === "[DONE]") continue
-      let event: { type?: string; session_id?: string; content?: string; detail?: string }
-      try {
-        event = JSON.parse(raw) as typeof event
-      } catch {
-        continue
-      }
-      if (event.type === "session" && event.session_id) {
-        handlers.onSession?.(event.session_id)
-      } else if (event.type === "token" && event.content) {
-        handlers.onToken?.(event.content)
-      } else if (event.type === "done" && event.session_id) {
-        handlers.onDone?.(event.session_id)
-      } else if (event.type === "error") {
-        const detail = event.detail || "Stream failed"
-        handlers.onError?.(detail)
-        throw new Error(detail)
-      }
+      dispatchSsePart(part, handlers)
     }
+  }
+
+  buffer += decoder.decode()
+  if (buffer.trim()) {
+    dispatchSsePart(buffer, handlers)
   }
 }
 

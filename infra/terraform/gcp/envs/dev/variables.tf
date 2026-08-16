@@ -1,5 +1,7 @@
 # Inputs for envs/dev — set real values in terraform.tfvars (project_id, …).
-# Defaults cover learning/dev; deploy-backend overrides cloud_run_image + additional_env_vars.
+# cloud_run_image and additional_env_vars have no defaults: make tf-bootstrap
+# (hello placeholder), make deploy-backend (digest pin), and make tf-apply
+# (read the live Cloud Run image) all pass them explicitly.
 
 variable "project_id" {
   description = "GCP project ID (must match root .env GCP_PROJECT_ID)"
@@ -73,15 +75,18 @@ variable "worker_cloud_run_service" {
 }
 
 variable "cloud_run_image" {
-  description = "Container image URL (set by make deploy-backend) — shared by API + worker. Default is Cloud Run's hello placeholder so first make tf-apply can create the services before a real image exists."
+  description = "Container image URL shared by API + worker. Required — no hello default. First create: make tf-bootstrap. Later: make tf-apply reads the live digest; make deploy-backend pins a new digest."
   type        = string
-  default     = "us-docker.pkg.dev/cloudrun/container/hello"
+
+  validation {
+    condition     = length(trimspace(var.cloud_run_image)) > 0
+    error_message = "cloud_run_image is required. Use make tf-bootstrap (first create), make tf-apply (keep live image), or make deploy-backend (new digest)."
+  }
 }
 
 variable "additional_env_vars" {
-  description = "App env from root .env (LITELLM_MODEL, GCP_LOCATION, …) injected on deploy"
+  description = "App env from root .env (LITELLM_MODEL, GCP_LOCATION, …). Required so a bare apply cannot wipe Cloud Run env. Job flags are Terraform-owned, not this map."
   type        = map(string)
-  default     = {}
 }
 
 variable "allow_unauthenticated" {

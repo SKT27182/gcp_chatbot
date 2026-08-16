@@ -166,13 +166,16 @@ class FirestoreChatStore:
         sessions: list[SessionSummary] = []
         async for doc in query.stream():
             data = doc.to_dict() or {}
-            title = data.get("title") or "New chat"
+            title = str(data.get("title") or "New chat")
+            source = data.get("title_source")
+            title_source = source if source in ("fallback", "llm") else None
             sessions.append(
                 SessionSummary(
                     session_id=doc.id,
                     title=str(title),
                     preview=str(data.get("preview") or ""),
                     updated_at=data.get("updated_at"),
+                    title_source=title_source,
                 )
             )
         return sessions

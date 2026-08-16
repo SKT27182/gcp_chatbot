@@ -10,9 +10,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/_load_root_env.sh"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/_tf_common.sh"
 
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-TF_DIR="${ROOT_DIR}/infra/terraform/gcp/envs/dev"
+TF_DIR="$(tf_dir)"
 
 PROJECT_ID="${GCP_PROJECT_ID:?Set GCP_PROJECT_ID in root .env}"
 REGION="${GCP_REGION:-asia-south1}"
@@ -39,45 +41,14 @@ if ! command -v terraform >/dev/null 2>&1; then
   exit 1
 fi
 
-# Build additional_env_vars JSON from root .env (non-empty only)
-additional_env_vars="{"
-first=true
-add_var() {
-  local name="$1"
-  local val="${!name:-}"
-  if [[ -n "${val}" ]]; then
-    if [[ "${first}" == false ]]; then
-      additional_env_vars="${additional_env_vars},"
-    fi
-    # Escape backslashes and quotes for Terraform map JSON
-    val="${val//\\/\\\\}"
-    val="${val//\"/\\\"}"
-    additional_env_vars="${additional_env_vars}\"${name}\":\"${val}\""
-    first=false
-  fi
-}
-
-add_var "LITELLM_MODEL"
-add_var "LITELLM_BASE_URL"
-add_var "GCP_LOCATION"
-add_var "CORS_ALLOWED_ORIGINS"
-add_var "CORS_ORIGINS"
-add_var "CHAT_HISTORY_LIMIT"
-add_var "LOG_LEVEL"
-add_var "COST_LABEL_APP"
-add_var "FIREBASE_PROJECT_ID"
-add_var "JOBS_ENABLED"
-add_var "PUBSUB_TOPIC"
-add_var "JOB_LEASE_SECONDS"
-# FIRESTORE_DATABASE stays Terraform-owned — do not pass from .env
-# (unquoted "(default)" becomes a bash array and breaks Cloud Run as "default")
-
-additional_env_vars="${additional_env_vars}}"
+# App knobs from root .env. JOBS_ENABLED / PUBSUB_TOPIC / JOB_LEASE_SECONDS
+# are Terraform-owned on Cloud Run — local .env must not override them.
+additional_env_vars="$(build_additional_env_vars)"
 
 if [[ "${BUILD}" == "gcp" ]]; then
   # Uploads backend/ source (not the monorepo). .gcloudignore skips .venv/tests/.env.
   echo "==> Cloud Build (in GCP) → ${IMAGE}"
-  echo "    Uploads backend/ only (minus .gcloudignore). If this fails on API/IAM, run: make tf-apply"
+  echo "    Uploads backend/ only (minus .gcloudignore). If this fails on API/IAM, run: make tf-bootstrap"
   gcloud builds submit \
     --project="${PROJECT_ID}" \
     --tag "${IMAGE}" \

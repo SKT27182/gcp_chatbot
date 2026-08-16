@@ -55,14 +55,15 @@ variable "oidc_audience" {
 }
 
 variable "ack_deadline_seconds" {
-  description = "Push ack deadline; match worker timeout and job lease (120s)"
+  description = "Push ack deadline (seconds). Keep worker timeout < ack < job lease."
   type        = number
   default     = 120
 }
 
 variable "max_delivery_attempts" {
-  type    = number
-  default = 5
+  description = "Deliveries before DLQ. Keep high enough for transient Vertex/Firestore blips."
+  type        = number
+  default     = 20
 }
 
 variable "labels" {

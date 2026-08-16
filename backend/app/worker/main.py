@@ -116,7 +116,7 @@ def create_worker_app(settings: Settings | None = None) -> FastAPI:
             logger.exception("Worker processing failed job_id=%s", envelope.job_id)
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=str(exc) or "title job failed",
+                detail="title job failed",
             ) from exc
 
         if result == "skipped":
@@ -126,6 +126,8 @@ def create_worker_app(settings: Settings | None = None) -> FastAPI:
                 detail="title job lease held",
             )
 
+        # succeeded / duplicate / failed_permanent → ACK (2xx). Permanent
+        # failures must not consume the remaining DLQ delivery budget.
         return {"status": result}
 
     return app

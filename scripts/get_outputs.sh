@@ -45,5 +45,5 @@ fi
 if gcloud pubsub topics describe "${TOPIC}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
   echo "pubsub_topic: ${TOPIC}"
 else
-  echo "pubsub_topic: <not created yet — run make tf-apply / deploy-backend>"
+  echo "pubsub_topic: <not created yet — run make tf-bootstrap / deploy-backend>"
 fi

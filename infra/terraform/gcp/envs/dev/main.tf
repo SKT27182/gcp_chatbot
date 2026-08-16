@@ -73,12 +73,15 @@ locals {
     CHAT_HISTORY_LIMIT = "20"
     JOBS_ENABLED       = "true"
     PUBSUB_TOPIC       = var.pubsub_topic_id
+    JOB_LEASE_SECONDS  = "180"
   }
 
-  # First `make tf-apply` uses Cloud Run's hello placeholder so the service can
-  # exist before `make deploy-backend` pushes a real image. Do not override CMD
-  # on that image (it has no uvicorn). Cloud Run `command` also ignores image
-  # PATH, so the real worker uses the venv binary path.
+  # First create (`make tf-bootstrap`) uses Cloud Run's hello placeholder so the
+  # service can exist before `make deploy-backend` pushes a real image. Do not
+  # override CMD on that image (it has no uvicorn). Cloud Run `command` also
+  # ignores image PATH, so the real worker uses the venv binary path.
+  # Steady-state `make tf-apply` reads the live digest — it must never default
+  # back to hello.
   placeholder_cloud_run_image = strcontains(var.cloud_run_image, "cloudrun/container/hello")
 }
 
@@ -237,9 +240,9 @@ module "cloud_run" {
   ]
 }
 
-# -----------------------------------------------------------------------------
-# 7) Cloud Run worker (private; Pub/Sub OIDC only)
-# -----------------------------------------------------------------------------
+# Worker request timeout (90s) < Pub/Sub ack (120s) < job lease (180s).
+# Equal values raced: Cloud Run could still be running when the ack expired
+# and a retry claimed the same job.
 module "cloud_run_worker" {
   source = "../../modules/cloud_run"
 
@@ -251,7 +254,7 @@ module "cloud_run_worker" {
   allow_unauthenticated = false
   min_instances         = 0
   max_instances         = var.worker_max_instances
-  timeout               = "120s"
+  timeout               = "90s"
   labels = merge(local.common_labels, {
     service = "cloud-run-worker"
   })
@@ -303,6 +306,7 @@ module "pubsub" {
   push_endpoint                   = "${module.cloud_run_worker.service_uri}/internal/pubsub/title"
   oidc_audience                   = module.cloud_run_worker.service_uri
   ack_deadline_seconds            = 120
+  max_delivery_attempts           = 20
   push_service_account_email      = google_service_account.pubsub_push.email
   publisher_service_account_email = module.iam.service_account_email
   worker_service_account_email    = module.iam_worker.service_account_email

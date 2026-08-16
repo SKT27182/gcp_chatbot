@@ -36,20 +36,25 @@ class TitleJobService:
         job_id = title_job_id(session_id)
         now = datetime.now(UTC)
         try:
-            record = await self._jobs.create_job(
-                job_id=job_id,
-                job_type=TITLE_JOB_TYPE,
-                user_id=user_id,
-                session_id=session_id,
-                created_at=now,
-            )
-            if record.status in ("succeeded", "running"):
+            existing = await self._jobs.get_job(user_id=user_id, job_id=job_id)
+            if existing is not None and existing.status in ("succeeded", "running"):
                 logger.info(
                     "Skip title enqueue job_id=%s status=%s",
                     job_id,
-                    record.status,
+                    existing.status,
                 )
                 return job_id
+
+            if existing is None:
+                await self._jobs.create_job(
+                    job_id=job_id,
+                    job_type=TITLE_JOB_TYPE,
+                    user_id=user_id,
+                    session_id=session_id,
+                    created_at=now,
+                )
+            elif existing.status == "failed":
+                await self._jobs.requeue_job(user_id=user_id, job_id=job_id)
 
             envelope = JobEnvelope(
                 job_id=job_id,

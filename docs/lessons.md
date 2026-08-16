@@ -174,5 +174,53 @@ Filter infra by Billing labels `app=chatbot` / `env=dev` (Terraform). Token attr
 ### 2026-08-15 — Worker Cloud Run failed to start on first tf-apply (uvicorn not in PATH)
 - **Symptom:** `make tf-apply` failed on `module.cloud_run_worker`: container did not listen on `PORT=8080`. Logs: `error finding executable "uvicorn" in PATH [/usr/local/sbin … /bin]` on revision `gcp-chatbot-worker-00006-*`; container name `hello-1`.
 - **Cause:** First apply uses Cloud Run’s hello placeholder (`us-docker.pkg.dev/cloudrun/container/hello`) so the service can exist before a real image is pushed. Terraform still set `command = ["uvicorn"]`. Cloud Run resolves `command` against a default PATH, not the image `PATH` (`/app/.venv/bin`). Hello has no uvicorn at all.
-- **Fix:** Skip worker `command`/`args` while `cloud_run_image` is the hello placeholder. On a real image, start `/app/.venv/bin/uvicorn app.worker.main:app`. Then `make tf-apply` (hello) followed by `make deploy-backend` (real image + worker entrypoint).
-- **Avoid next time:** Don’t override Cloud Run `command` to a PATH binary like `uvicorn`. Don’t assume first `tf-apply` already has the API image.
+- **Fix:** Skip worker `command`/`args` while `cloud_run_image` is the hello placeholder. On a real image, start `/app/.venv/bin/uvicorn app.worker.main:app`. Then `make tf-bootstrap` (hello) followed by `make deploy-backend` (real image + worker entrypoint).
+- **Avoid next time:** Don’t override Cloud Run `command` to a PATH binary like `uvicorn`. Don’t assume first apply already has the API image.
+
+### 2026-08-15 — Bare tf-apply could replace a live image with hello
+- **Symptom:** After `make deploy-backend` pinned an Artifact Registry digest, a later `make tf-apply` (no `-var cloud_run_image`) planned Cloud Run back to `us-docker.pkg.dev/cloudrun/container/hello` and emptied `additional_env_vars`.
+- **Cause:** Terraform input variables are not remembered from state. `cloud_run_image` defaulted to hello and `additional_env_vars` defaulted to `{}`.
+- **Fix:** Required variables (no hello/empty defaults). `make tf-bootstrap` is the only hello path (refuses if a real image is live). `make tf-apply` / `tf-plan` read the currently deployed API image and pass root `.env` app knobs. `JOBS_ENABLED` / `PUBSUB_TOPIC` / `JOB_LEASE_SECONDS` stay Terraform-owned and are not forwarded from `.env`.
+- **Avoid next time:** Never give `cloud_run_image` a placeholder default. Don’t let local job flags overlay Cloud Run.
+
+### 2026-08-15 — macOS Bash 3.2 crashes `tf.sh` when TF_FLAGS is empty
+- **Symptom:** `make tf-plan` / `make tf-apply` (no extra flags) aborted immediately: `TF_FLAGS[@]: unbound variable`.
+- **Cause:** macOS ships Bash 3.2. With `set -u`, `"${TF_FLAGS[@]}"` is an unbound expansion when the array is empty.
+- **Fix:** Only expand the array when `${#TF_FLAGS[@]} -gt 0`; otherwise call `run_terraform` with no extra args.
+- **Avoid next time:** Don’t pass `"${arr[@]}"` under `set -u` on Bash 3.2 unless the array is known non-empty.
+
+### 2026-08-15 — gcloud describe failure treated as “service missing”
+- **Symptom:** `gcloud run services describe` failing for auth/network looked like an empty image. Bootstrap / destroy pre-apply could then replace a **live** API with the hello placeholder.
+- **Cause:** `current_cloud_run_image` used `2>/dev/null || true`. Any non-zero exit became “no service”.
+- **Fix:** Capture stderr. Return 2 only for NOT_FOUND; any other describe failure is fatal. Bootstrap refuses hello unless the service is confirmed missing or already hello. Destroy skips the pre-apply on NOT_FOUND and refuses to apply hello when describe fails for other reasons.
+- **Avoid next time:** Fail closed on Cloud Run describe. Never treat PERMISSION_DENIED / network errors as “create from hello”.
+
+### 2026-08-15 — Permanent title failures burned the DLQ budget
+- **Symptom:** A deleted session (or other non-retryable title error) returned HTTP 500. Pub/Sub retried until `max_delivery_attempts` and the message landed on the DLQ.
+- **Cause:** `TitleJobProcessor` raised after `complete_job(failed)` for every exception, including `session_not_found`.
+- **Fix:** Return `failed_permanent` (worker 200 ACK) after marking the job failed. Keep 500 only for transient LLM/Firestore errors. Raise `max_delivery_attempts` to 20.
+- **Avoid next time:** ACK poison/permanent jobs. Don’t spend retry budget on work that cannot succeed.
+
+### 2026-08-15 — Stranded queued title jobs never republished
+- **Symptom:** If `create_job` succeeded and the process died before `publish`, later chat turns skipped the `queued` record. A republished `failed` job also stayed `failed` until the worker claimed it.
+- **Cause:** Enqueue skipped `queued` to avoid duplicate publishes, and republish of `failed` did not change status.
+- **Fix:** Skip only `running` / `succeeded`. Republish stranded `queued`. Call `requeue_job` (status back to `queued`, clear lease/error) before republishing `failed`.
+- **Avoid next time:** Don’t treat `queued` as “already in flight” unless a publish is known to have succeeded.
+
+### 2026-08-15 — Stale SSE callbacks after session switch / logout
+- **Symptom:** Switching chats, logging out, or changing accounts while a reply was streaming let `onToken` / `onDone` / abort catch write into the newly loaded conversation.
+- **Cause:** Only Stop/New chat aborted the fetch. Session select and UID change cleared Zustand state without invalidating in-flight handlers. Abort catch raced with `loadConversation`.
+- **Fix:** Bump a stream generation, abort fetch + title poll, and no-op callbacks / abort catch when the generation no longer matches.
+- **Avoid next time:** Treat session identity as part of stream ownership, not just the AbortController.
+
+### 2026-08-15 — SSE parser dropped a trailing incomplete event
+- **Symptom:** If the stream ended with a `data:` event that had no trailing `\n\n`, the last event (often `done`) was left in the buffer and never dispatched.
+- **Cause:** The parser only flushed complete `\n\n`-delimited parts inside the read loop.
+- **Fix:** After `done`, `decoder.decode()` the remainder and parse leftover buffer.
+- **Avoid next time:** Always flush a streaming TextDecoder and the leftover SSE buffer at EOF.
+
+### 2026-08-15 — Equal Pub/Sub timeout, ack, and lease
+- **Symptom:** Worker timeout, push ack deadline, and job lease were all 120s, with only 5 delivery attempts. A slow title job could still be running when Pub/Sub retried and the lease expired.
+- **Cause:** The three knobs were copied from the same number “to keep them in sync”.
+- **Fix:** Worker timeout **90s** < ack **120s** < lease **180s**. `max_delivery_attempts` **20**.
+- **Avoid next time:** Stagger request timeout, ack deadline, and lease so a retry cannot claim a still-running job.

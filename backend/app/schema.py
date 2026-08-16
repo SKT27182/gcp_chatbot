@@ -59,6 +59,7 @@ class SessionSummary(BaseModel):
     title: str
     preview: str = ""
     updated_at: datetime | None = None
+    title_source: Literal["fallback", "llm"] | None = None
 
 
 class SessionListResponse(BaseModel):

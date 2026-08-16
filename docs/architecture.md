@@ -47,7 +47,7 @@ flowchart TB
 3. Backend verifies the ID token, loads last N messages from Firestore under that user.
 4. Backend streams LiteLLM tokens as SSE `token` events; emits `session` / `done` / `error`.
 5. On success, backend appends user + assistant messages to Firestore. A truncated first-user-message title is written as an immediate fallback.
-6. After the **first** successful assistant turn (no prior assistant in history), the API enqueues one deterministic title job (`title:{session_id}`) when `JOBS_ENABLED=true`.
+6. After a successful assistant turn, the API reconciles one deterministic title job (`title:{session_id}`) when `JOBS_ENABLED=true`. `running` / `succeeded` jobs are skipped; a stranded `queued` job is republished; a `failed` job is moved back to `queued` then republished.
 7. Pub/Sub pushes to the private worker; the worker generates a short LLM title, persists it on the session doc, and marks the job succeeded. Follow-ups and page refreshes read the stored title — they do not regenerate it.
 
 API: `GET /health`, `GET /models`, `POST /chat`, `POST /chat/stream`, `GET /sessions`, `GET /sessions/{id}`, `DELETE /sessions/{id}`.
@@ -121,9 +121,9 @@ AuthN: Firebase Auth (email/password, Google, GitHub). FastAPI verifies ID token
 
 ### ADR-010: Pub/Sub push worker for session titles
 
-Phase 3 keeps interactive chat on the API (sync + SSE). Background work uses Pub/Sub with an authenticated **push** subscription to a **private** Cloud Run worker (OIDC SA invoker — no `allUsers`). First job type is one-shot session title generation after the first successful assistant turn (history with no prior assistant message — not “empty history”). Titles are persisted on the session document; they are not regenerated on refresh. Job status lives at `users/{uid}/jobs/{job_id}` with leases for at-least-once delivery.
+Phase 3 keeps interactive chat on the API (sync + SSE). Background work uses Pub/Sub with an authenticated **push** subscription to a **private** Cloud Run worker (OIDC SA invoker — no `allUsers`). First job type is one-shot session title generation (`title:{session_id}`). Later successful turns skip `running` / `succeeded`; they republish a stranded `queued` job and `requeue_job` a `failed` record before republish. Titles are not regenerated once `succeeded`. Titles are persisted on the session document (`title_source=fallback` then `llm`). Job status lives at `users/{uid}/jobs/{job_id}` with leases for at-least-once delivery.
 
-Worker HTTP mapping for Pub/Sub: `succeeded` / `duplicate` → 200 (ACK); `skipped` (lease held) → 503 (retry); processing errors → 500; malformed payload → 400 (retry then DLQ). OIDC `audience` is the worker Cloud Run service URI (not the `/internal/pubsub/title` path). Push `ack_deadline_seconds` matches the worker timeout and job lease (120s). `complete_job` never overwrites an already-`succeeded` record. Conversation summarization is deferred.
+Worker HTTP mapping for Pub/Sub: `succeeded` / `duplicate` / `failed_permanent` → 200 (ACK); `skipped` (lease held) → 503 (retry); transient processing errors → 500; malformed payload → 400 (retry then DLQ). Permanent failures (session gone, unsupported type/schema) ACK after marking `failed` so they do not burn the DLQ budget. OIDC `audience` is the worker Cloud Run service URI (not the `/internal/pubsub/title` path). Timing is staggered: worker timeout **90s** < ack deadline **120s** < job lease **180s**; `max_delivery_attempts` is **20**. `complete_job` never overwrites an already-`succeeded` record. Conversation summarization is deferred.
 
 ### ADR-011: Vertex-only chat model picker
 

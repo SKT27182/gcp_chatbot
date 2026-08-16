@@ -12,9 +12,9 @@ Config comes from the **repo-root** `.env` (see `docs/development.md`).
 | `GCP_PROJECT_ID` | Firestore + Vertex + Firebase Admin + Pub/Sub project |
 | `FIREBASE_PROJECT_ID` | Optional override when Firebase project id differs |
 | `GOOGLE_APPLICATION_CREDENTIALS` | Optional absolute path to SA JSON (else ADC) |
-| `JOBS_ENABLED` | Enable title job publish (Cloud Run sets `true` via Terraform) |
-| `PUBSUB_TOPIC` | Topic id (default `chat-jobs` in Terraform) |
-| `JOB_LEASE_SECONDS` | Worker lease duration (default 120) |
+| `JOBS_ENABLED` | Local title-job publish only (Cloud Run always `true` via Terraform; not forwarded on deploy) |
+| `PUBSUB_TOPIC` | Local topic id (Cloud Run uses Terraform `chat-jobs`) |
+| `JOB_LEASE_SECONDS` | Local worker lease duration (Cloud Run uses Terraform `180`) |
 
 Chat/session routes require `Authorization: Bearer <Firebase ID token>`. `GET /health` and `GET /models` are public.
 

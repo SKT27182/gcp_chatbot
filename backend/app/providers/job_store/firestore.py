@@ -105,7 +105,7 @@ class FirestoreJobStore:
         *,
         user_id: str,
         job_id: str,
-        lease_seconds: int = 120,
+        lease_seconds: int = 180,
     ) -> JobRecord | None:
         ref = self._job_ref(user_id, job_id)
 
@@ -147,6 +147,36 @@ class FirestoreJobStore:
             )
 
         return await _claim(self._client.transaction())
+
+    async def requeue_job(self, *, user_id: str, job_id: str) -> JobRecord:
+        ref = self._job_ref(user_id, job_id)
+
+        @firestore.async_transactional
+        async def _requeue(transaction: firestore.AsyncTransaction) -> JobRecord:
+            snap = await ref.get(transaction=transaction)
+            if not snap.exists:
+                raise KeyError(f"job not found: {job_id}")
+            data = snap.to_dict() or {}
+            existing = self._from_doc(job_id, data)
+            if existing.status == "succeeded":
+                return existing
+            now = datetime.now(UTC)
+            if (
+                existing.status == "running"
+                and existing.lease_expires_at is not None
+                and existing.lease_expires_at > now
+            ):
+                return existing
+            updates: dict[str, object] = {
+                "status": "queued",
+                "updated_at": now,
+                "lease_expires_at": None,
+                "last_error": None,
+            }
+            transaction.update(ref, updates)
+            return self._from_doc(job_id, {**data, **updates})
+
+        return await _requeue(self._client.transaction())
 
     async def complete_job(
         self,

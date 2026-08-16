@@ -6,15 +6,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck disable=SC1091
 source "${SCRIPT_DIR}/_load_root_env.sh"
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/_tf_common.sh"
 
-ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
-TF_DIR="${ROOT_DIR}/infra/terraform/gcp/envs/dev"
-PROJECT_ID="${GCP_PROJECT_ID:-}"
-
-if [[ -z "${PROJECT_ID}" ]]; then
-  echo "Set GCP_PROJECT_ID in root .env"
-  exit 1
-fi
+TF_DIR="$(tf_dir)"
+PROJECT_ID="$(tf_require_project)"
 
 if ! command -v terraform >/dev/null 2>&1; then
   echo "terraform CLI required"
@@ -26,15 +22,28 @@ echo "    project=${PROJECT_ID}"
 echo "    This removes Cloud Run, Firestore, Artifact Registry, secrets, SA IAM, etc."
 echo ""
 
-cd "${TF_DIR}"
-terraform init -input=false
-
-# Cloud Run may have deletion_protection=true from earlier applies — clear it first
+# Cloud Run may have deletion_protection=true from earlier applies — clear it first.
+# Pass the live image so this apply cannot replace a running service with hello.
+# Auth/network describe failures are fatal; only a confirmed NOT_FOUND skips apply.
 echo "==> Ensuring Cloud Run deletion_protection=false (so destroy can proceed)"
-terraform apply -auto-approve -input=false || true
+REGION="${GCP_REGION:-asia-south1}"
+IMAGE=""
+DESCRIBE_STATUS=0
+IMAGE="$(current_cloud_run_image "${PROJECT_ID}" "${REGION}")" || DESCRIBE_STATUS=$?
+if [[ "${DESCRIBE_STATUS}" -eq 1 ]]; then
+  echo "Refusing to apply before destroy: Cloud Run describe failed (not a missing service)." >&2
+  echo "Fix gcloud auth/network, then retry. Do not fall back to the hello image." >&2
+  exit 1
+fi
+if [[ "${DESCRIBE_STATUS}" -eq 2 ]]; then
+  echo "    Cloud Run ${CLOUD_RUN_API_SERVICE} is already absent; skipping deletion_protection apply"
+  IMAGE="${HELLO_CLOUD_RUN_IMAGE}"
+else
+  run_terraform apply "${IMAGE}" -auto-approve -input=false || true
+fi
 
 echo "==> terraform destroy"
-terraform destroy -auto-approve -input=false
+run_terraform destroy "${IMAGE}" -auto-approve -input=false
 
 # Firebase Hosting is CLI-managed (not Terraform)
 if command -v firebase >/dev/null 2>&1; then

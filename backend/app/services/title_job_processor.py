@@ -28,18 +28,40 @@ class TitleJobProcessor:
         self._generator = generator
         self._settings = settings
 
+    async def _fail_permanent(self, envelope: JobEnvelope, error: str) -> str:
+        await self._jobs.create_job(
+            job_id=envelope.job_id,
+            job_type="generate_session_title",
+            user_id=envelope.user_id,
+            session_id=envelope.payload.session_id,
+            created_at=envelope.created_at,
+        )
+        await self._jobs.complete_job(
+            user_id=envelope.user_id,
+            job_id=envelope.job_id,
+            status="failed",
+            error=error,
+        )
+        return "failed_permanent"
+
     async def process(self, envelope: JobEnvelope) -> str:
         """Process a job envelope.
 
         Returns:
-          'succeeded' | 'duplicate' | 'skipped'
+          'succeeded' | 'duplicate' | 'skipped' | 'failed_permanent'
 
         Raises on retryable failures after marking the job failed for this attempt.
+        Permanent errors (missing session, unsupported type/schema) ACK without 500.
         """
         if envelope.job_type != "generate_session_title":
-            raise ValueError(f"Unsupported job_type={envelope.job_type}")
+            logger.warning("Permanent title failure unsupported job_type=%s", envelope.job_type)
+            return await self._fail_permanent(envelope, "unsupported_job_type")
         if envelope.schema_version != 1:
-            raise ValueError(f"Unsupported schema_version={envelope.schema_version}")
+            logger.warning(
+                "Permanent title failure unsupported schema_version=%s",
+                envelope.schema_version,
+            )
+            return await self._fail_permanent(envelope, "unsupported_schema_version")
 
         user_id = envelope.user_id
         job_id = envelope.job_id
@@ -83,7 +105,18 @@ class TitleJobProcessor:
                 user_id=user_id,
             )
             if not updated:
-                raise RuntimeError(f"Session not found for title update: {session_id}")
+                logger.info(
+                    "Session gone job_id=%s session_id=%s — ACK permanent failure",
+                    job_id,
+                    session_id,
+                )
+                await self._jobs.complete_job(
+                    user_id=user_id,
+                    job_id=job_id,
+                    status="failed",
+                    error="session_not_found",
+                )
+                return "failed_permanent"
             await self._jobs.complete_job(
                 user_id=user_id,
                 job_id=job_id,

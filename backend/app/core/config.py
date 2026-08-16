@@ -73,7 +73,7 @@ class Settings(BaseSettings):
     # Phase 3 — async title jobs via Pub/Sub (disabled locally unless explicitly enabled)
     jobs_enabled: bool = False
     pubsub_topic: str = ""
-    job_lease_seconds: int = 120
+    job_lease_seconds: int = 180
 
     @field_validator("log_level", mode="before")
     @classmethod

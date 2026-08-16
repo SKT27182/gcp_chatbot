@@ -17,7 +17,7 @@
 | `LITELLM_API_KEY` / `LITELLM_BASE_URL` | Root `.env` | API-key models + `make push-secrets` (not Vertex) |
 | `FIRESTORE_DATABASE` | Root `.env` | Local + optional Cloud Run override |
 | `FIREBASE_PROJECT_ID` | Root `.env` (optional) | When Firebase project id ≠ `GCP_PROJECT_ID` |
-| `JOBS_ENABLED` / `PUBSUB_TOPIC` | Root `.env` (optional locally) | Phase 3 title jobs; Cloud Run sets via Terraform |
+| `JOBS_ENABLED` / `PUBSUB_TOPIC` | Root `.env` (optional **locally**) | Local title jobs only. Cloud Run always sets these via Terraform; `make deploy-backend` does not forward them. |
 | `VITE_FIREBASE_*` | `frontend/.env` | Firebase Auth web config (build-time) |
 | Infra (`project_id`, `region`, `environment`) | `terraform.tfvars` | Terraform only |
 | Firestore + Firebase Admin local auth | `gcloud auth application-default login` | No JSON file needed |
@@ -35,15 +35,15 @@ Get an API key: [Google AI Studio](https://aistudio.google.com/apikey).
 
 ## Phase 3 title jobs (local)
 
-- Default: `JOBS_ENABLED` is false → API uses `MemoryQueueClient` / `MemoryJobStore` (no Pub/Sub).
-- Chat still writes the truncated fallback title immediately.
-- Optional local worker: `make dev-worker` (port 8081). Against real GCP, set `JOBS_ENABLED=true` and `PUBSUB_TOPIC=chat-jobs` in root `.env` (same ADC as Firestore).
+- Default: `JOBS_ENABLED` is false → API uses `MemoryQueueClient` / `MemoryJobStore` (no Pub/Sub). Chat still writes the truncated fallback title immediately.
+- Uncommenting `JOBS_ENABLED=false` (or leaving it unset) locally does **not** pause cloud Pub/Sub or switch Cloud Run to synchronous titles. The deployed API keeps publishing; the worker stays idle only when no messages arrive.
+- Optional local worker: `make dev-worker` (port 8081). It does **not** receive the production push subscription (that hits private Cloud Run). Against real GCP from a local API, set `JOBS_ENABLED=true` and `PUBSUB_TOPIC=chat-jobs` in root `.env` (same ADC as Firestore) so the local API publishes to the cloud topic.
 - Pub/Sub emulator is optional; for learning, prefer deploying and watching the private worker logs after `make deploy-backend`.
 
 ## Vertex chat models (local)
 
 - `GET /models` is public and returns the Vertex allowlist (Gemini, GPT-OSS, Llama, DeepSeek, Qwen, Gemma). Each entry has its own location (`global` vs `us-central1`).
-- The SPA picker stores the last choice in `localStorage` (`gcp-chatbot-session`) and sends `model` on `/chat` and `/chat/stream`.
+- The SPA picker stores the last choice in `localStorage` (`gcp-chatbot-prefs`) and sends `model` on `/chat` and `/chat/stream`. Transcripts and session lists are **not** persisted in the browser.
 - Omitted `model` uses `LITELLM_MODEL` if that id is on the allowlist, otherwise `vertex_ai/gemini-3.5-flash-lite`.
 - Title jobs ignore the picker and always use `LITELLM_MODEL`.
 - Open/partner MaaS models (GPT-OSS / Llama / DeepSeek / Qwen / Gemma) must be **Enabled** in Vertex Model Garden for the same `GCP_PROJECT_ID`. Gemini works with existing `roles/aiplatform.user`.

@@ -87,6 +87,7 @@ class _FakeStore:
             first_user = next((m for m in messages if m.role == "user"), None)
             if first_user:
                 meta["title"] = first_user.content[:60]
+                meta["title_source"] = "fallback"
         if messages:
             meta["preview"] = messages[-1].content[:80]
         meta["updated_at"] = datetime.now(UTC)
@@ -99,12 +100,14 @@ class _FakeStore:
         for (owner, session_id), meta in self._meta.items():
             if owner != uid:
                 continue
+            title = str(meta.get("title") or "New chat")
             items.append(
                 SessionSummary(
                     session_id=session_id,
-                    title=str(meta.get("title") or "New chat"),
+                    title=title,
                     preview=str(meta.get("preview") or ""),
                     updated_at=meta.get("updated_at"),
+                    title_source=meta.get("title_source"),
                 )
             )
         items.sort(key=lambda s: s.updated_at or datetime.min.replace(tzinfo=UTC), reverse=True)
@@ -308,7 +311,9 @@ def test_chat_stream_error_keeps_user_message_only(monkeypatch: pytest.MonkeyPat
             body = "".join(response.iter_text())
 
         assert '"type": "error"' in body or '"type":"error"' in body
-        assert "simulated LLM failure" in body
+        assert '"code": "llm_failed"' in body or '"code":"llm_failed"' in body
+        assert "Failed to stream chat reply" in body
+        assert "simulated LLM failure" not in body
 
         listed = test_client.get("/sessions")
         assert listed.status_code == 200

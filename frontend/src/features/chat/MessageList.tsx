@@ -1,9 +1,12 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
-import { Sparkles, BookOpen, Code2, GraduationCap } from "lucide-react"
+import remarkMath from "remark-math"
+import rehypeKatex from "rehype-katex"
+import { Sparkles, BookOpen, Code2, GraduationCap, FileText, Image as ImageIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
-import type { ChatMessage } from "@/lib/api"
+import { getDocumentFigure, type ChatMessage, type Citation } from "@/lib/api"
+import { Dialog } from "@/components/Dialog"
 
 type MessageListProps = {
   messages: ChatMessage[]
@@ -73,6 +76,34 @@ const DEFAULT_PROMPTS = [
 
 export function MessageList({ messages, isPending, onSelectPrompt }: MessageListProps) {
   const [selectedCategory, setSelectedCategory] = useState<CategoryId | null>(null)
+  const [citation, setCitation] = useState<Citation | null>(null)
+  const [figureUrl, setFigureUrl] = useState<string | null>(null)
+  const [figureError, setFigureError] = useState<string | null>(null)
+  const [figureRetried, setFigureRetried] = useState(false)
+
+  useEffect(() => {
+    if (!citation || citation.kind !== "figure") {
+      setFigureUrl(null)
+      setFigureError(null)
+      return
+    }
+    const controller = new AbortController()
+    setFigureUrl(null)
+    setFigureError(null)
+    setFigureRetried(false)
+    void getDocumentFigure(
+      citation.document_id,
+      citation.ordinal,
+      controller.signal,
+    )
+      .then((file) => setFigureUrl(file.url))
+      .catch((error) => {
+        if ((error as Error).name !== "AbortError") {
+          setFigureError((error as Error).message || "Failed to load figure")
+        }
+      })
+    return () => controller.abort()
+  }, [citation])
 
   const activeCategory = CATEGORIES.find((c) => c.id === selectedCategory)
   const currentPrompts = activeCategory ? activeCategory.prompts : DEFAULT_PROMPTS
@@ -139,122 +170,194 @@ export function MessageList({ messages, isPending, onSelectPrompt }: MessageList
   }
 
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-4 py-6 sm:px-6">
-      {messages.map((message, index) => (
-        <div
-          key={`${message.role}-${index}-${message.content.slice(0, 24)}`}
-          className={cn(
-            "max-w-[min(90%,44rem)] rounded-2xl px-4.5 py-3.5 text-sm leading-relaxed animate-in fade-in slide-in-from-bottom-2 duration-300",
-            message.role === "user"
-              ? "ml-auto bg-user text-foreground border border-border/80 shadow-xs"
-              : message.status === "error"
-                ? "mr-auto bg-assistant/60 text-destructive border border-destructive/40"
-                : "mr-auto bg-assistant/60 text-foreground border border-border/50",
-          )}
-        >
-          {message.role === "user" ? (
-            <div className="whitespace-pre-wrap">{message.content}</div>
-          ) : message.status === "error" ? (
-            <div className="whitespace-pre-wrap">{message.content}</div>
-          ) : (
-            <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
-              components={{
-                h1: ({ children }) => (
-                  <h1 className="text-xl font-bold tracking-tight text-foreground mt-4 mb-2 border-b border-border/40 pb-1">
-                    {children}
-                  </h1>
-                ),
-                h2: ({ children }) => (
-                  <h2 className="text-lg font-semibold tracking-tight text-foreground mt-3.5 mb-2">
-                    {children}
-                  </h2>
-                ),
-                h3: ({ children }) => (
-                  <h3 className="text-base font-semibold text-foreground mt-3 mb-1.5">
-                    {children}
-                  </h3>
-                ),
-                p: ({ children }) => <p className="mb-2.5 last:mb-0 leading-relaxed">{children}</p>,
-                ul: ({ children }) => (
-                  <ul className="list-disc pl-5 mb-2.5 space-y-1 text-foreground/90">{children}</ul>
-                ),
-                ol: ({ children }) => (
-                  <ol className="list-decimal pl-5 mb-2.5 space-y-1 text-foreground/90">{children}</ol>
-                ),
-                li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-                hr: () => <hr className="my-4 border-border/60" />,
-                strong: ({ children }) => (
-                  <strong className="font-semibold text-foreground">{children}</strong>
-                ),
-                em: ({ children }) => <em className="italic">{children}</em>,
-                code: ({ className, children, ...props }: any) => {
-                  const isInline = !className && !String(children).includes("\n")
-                  if (isInline) {
+    <div className="flex flex-1 flex-col overflow-y-auto px-4 py-6 sm:px-6">
+      <div className="mx-auto flex w-full max-w-3xl flex-col gap-5">
+        {messages.map((message, index) => (
+          <div
+            key={message.clientId ?? `legacy-${index}`}
+            className={cn(
+              "rounded-2xl px-5 py-4 text-sm leading-relaxed animate-in fade-in slide-in-from-bottom-2 duration-300",
+              message.role === "user"
+                ? "ml-auto max-w-[85%] bg-user text-foreground border border-border/80 shadow-xs"
+                : message.status === "error"
+                  ? "w-full bg-assistant/60 text-destructive border border-destructive/40"
+                  : "w-full bg-assistant/60 text-foreground border border-border/50",
+            )}
+          >
+            {message.role === "user" ? (
+              <div className="whitespace-pre-wrap">{message.content}</div>
+            ) : message.status === "error" ? (
+              <div className="whitespace-pre-wrap">{message.content}</div>
+            ) : (
+              <ReactMarkdown
+                remarkPlugins={[remarkGfm, remarkMath]}
+                rehypePlugins={[rehypeKatex]}
+                components={{
+                  h1: ({ children }) => (
+                    <h1 className="text-xl font-bold tracking-tight text-foreground mt-4 mb-2 border-b border-border/40 pb-1">
+                      {children}
+                    </h1>
+                  ),
+                  h2: ({ children }) => (
+                    <h2 className="text-lg font-semibold tracking-tight text-foreground mt-3.5 mb-2">
+                      {children}
+                    </h2>
+                  ),
+                  h3: ({ children }) => (
+                    <h3 className="text-base font-semibold text-foreground mt-3 mb-1.5">
+                      {children}
+                    </h3>
+                  ),
+                  p: ({ children }) => <p className="mb-2.5 last:mb-0 leading-relaxed">{children}</p>,
+                  ul: ({ children }) => (
+                    <ul className="list-disc pl-5 mb-2.5 space-y-1 text-foreground/90">{children}</ul>
+                  ),
+                  ol: ({ children }) => (
+                    <ol className="list-decimal pl-5 mb-2.5 space-y-1 text-foreground/90">{children}</ol>
+                  ),
+                  li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+                  hr: () => <hr className="my-4 border-border/60" />,
+                  strong: ({ children }) => (
+                    <strong className="font-semibold text-foreground">{children}</strong>
+                  ),
+                  em: ({ children }) => <em className="italic">{children}</em>,
+                  code: ({ className, children, ...props }: any) => {
+                    const isInline = !className && !String(children).includes("\n")
+                    if (isInline) {
+                      return (
+                        <code
+                          className="rounded bg-muted/80 px-1.5 py-0.5 font-mono text-xs text-pink-300"
+                          {...props}
+                        >
+                          {children}
+                        </code>
+                      )
+                    }
                     return (
-                      <code
-                        className="rounded bg-muted/80 px-1.5 py-0.5 font-mono text-xs text-pink-300"
-                        {...props}
-                      >
-                        {children}
-                      </code>
+                      <pre className="my-3 overflow-x-auto rounded-xl border border-border/80 bg-muted/50 p-3.5 font-mono text-xs leading-relaxed text-foreground">
+                        <code className={className} {...props}>
+                          {children}
+                        </code>
+                      </pre>
                     )
+                  },
+                  blockquote: ({ children }) => (
+                    <blockquote className="border-l-2 border-primary/70 pl-3.5 my-2.5 text-muted-foreground italic">
+                      {children}
+                    </blockquote>
+                  ),
+                  table: ({ children }) => (
+                    <div className="my-3 overflow-x-auto rounded-lg border border-border/70">
+                      <table className="w-full text-left text-xs border-collapse">{children}</table>
+                    </div>
+                  ),
+                  th: ({ children }) => (
+                    <th className="bg-muted/60 p-2.5 font-semibold border-b border-border/70 text-foreground">
+                      {children}
+                    </th>
+                  ),
+                  td: ({ children }) => (
+                    <td className="p-2.5 border-b border-border/40 text-foreground/90">{children}</td>
+                  ),
+                }}
+              >
+                {message.content}
+              </ReactMarkdown>
+            )}
+            {message.role === "assistant" && message.citations && message.citations.length > 0 ? (
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {message.citations.map((item, i) => (
+                  <button
+                    key={item.chunk_id}
+                    type="button"
+                    onClick={() => setCitation(item)}
+                    className="inline-flex items-center gap-1 rounded-full border border-border/70 bg-muted/40 px-2 py-0.5 text-[10px] text-muted-foreground hover:text-foreground"
+                  >
+                    {item.kind === "figure" ? (
+                      <ImageIcon className="h-3 w-3" />
+                    ) : (
+                      <FileText className="h-3 w-3" />
+                    )}
+                    [{item.source_number ?? i + 1}] {item.filename}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ))}
+        {isPending && !(messages.at(-1)?.role === "assistant") ? (
+          <div className="w-full flex items-center gap-2 rounded-2xl border border-border/50 bg-assistant/60 px-5 py-4 text-sm text-muted-foreground">
+            <span className="inline-flex gap-1">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400" />
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400 [animation-delay:150ms]" />
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400 [animation-delay:300ms]" />
+            </span>
+            Thinking…
+          </div>
+        ) : null}
+        {isPending &&
+        messages.at(-1)?.role === "assistant" &&
+        !messages.at(-1)?.content &&
+        messages.at(-1)?.status !== "error" ? (
+          <div className="w-full -mt-2 text-xs text-muted-foreground">
+            <span className="inline-flex gap-1">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400" />
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400 [animation-delay:150ms]" />
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400 [animation-delay:300ms]" />
+            </span>
+          </div>
+        ) : null}
+      </div>
+      <Dialog
+        open={Boolean(citation)}
+        onClose={() => setCitation(null)}
+        labelledBy="citation-dialog-title"
+        className="w-full max-w-md rounded-2xl border border-border bg-card p-4 shadow-xl"
+      >
+        {citation ? (
+          <>
+            <p id="citation-dialog-title" className="text-sm font-medium">{citation.filename}</p>
+            <p className="mt-1 text-[11px] uppercase tracking-wide text-muted-foreground">
+              {citation.kind}
+              {citation.page ? ` · page ${citation.page}` : ""}
+            </p>
+            {citation.kind === "figure" && figureUrl ? (
+              <img
+                src={figureUrl}
+                alt={citation.filename}
+                className="mt-3 max-h-64 w-full rounded-lg object-contain"
+                onError={() => {
+                  if (!figureRetried) {
+                    setFigureRetried(true)
+                    void getDocumentFigure(citation.document_id, citation.ordinal)
+                      .then((file) => setFigureUrl(file.url))
+                      .catch((error) => {
+                        setFigureUrl(null)
+                        setFigureError((error as Error).message || "Failed to refresh figure")
+                      })
+                    return
                   }
-                  return (
-                    <pre className="my-3 overflow-x-auto rounded-xl border border-border/80 bg-muted/50 p-3.5 font-mono text-xs leading-relaxed text-foreground">
-                      <code className={className} {...props}>
-                        {children}
-                      </code>
-                    </pre>
-                  )
-                },
-                blockquote: ({ children }) => (
-                  <blockquote className="border-l-2 border-primary/70 pl-3.5 my-2.5 text-muted-foreground italic">
-                    {children}
-                  </blockquote>
-                ),
-                table: ({ children }) => (
-                  <div className="my-3 overflow-x-auto rounded-lg border border-border/70">
-                    <table className="w-full text-left text-xs border-collapse">{children}</table>
-                  </div>
-                ),
-                th: ({ children }) => (
-                  <th className="bg-muted/60 p-2.5 font-semibold border-b border-border/70 text-foreground">
-                    {children}
-                  </th>
-                ),
-                td: ({ children }) => (
-                  <td className="p-2.5 border-b border-border/40 text-foreground/90">{children}</td>
-                ),
-              }}
+                  setFigureUrl(null)
+                  setFigureError("The figure could not be refreshed.")
+                }}
+              />
+            ) : citation.kind === "figure" && !figureError ? (
+              <p className="mt-3 text-sm text-muted-foreground">Loading figure…</p>
+            ) : citation.kind === "figure" ? (
+              <p className="mt-3 text-sm text-destructive">{figureError}</p>
+            ) : (
+              <p className="mt-3 whitespace-pre-wrap text-sm text-foreground/90">{citation.snippet}</p>
+            )}
+            <button
+              type="button"
+              className="mt-4 text-xs text-muted-foreground hover:text-foreground"
+              onClick={() => setCitation(null)}
             >
-              {message.content}
-            </ReactMarkdown>
-          )}
-        </div>
-      ))}
-      {isPending && !(messages.at(-1)?.role === "assistant") ? (
-        <div className="mr-auto flex max-w-[90%] items-center gap-2 rounded-2xl border border-border/50 bg-assistant/60 px-4.5 py-3 text-sm text-muted-foreground">
-          <span className="inline-flex gap-1">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400" />
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400 [animation-delay:150ms]" />
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400 [animation-delay:300ms]" />
-          </span>
-          Thinking…
-        </div>
-      ) : null}
-      {isPending &&
-      messages.at(-1)?.role === "assistant" &&
-      !messages.at(-1)?.content &&
-      messages.at(-1)?.status !== "error" ? (
-        <div className="mr-auto -mt-3 ml-4 text-xs text-muted-foreground">
-          <span className="inline-flex gap-1">
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400" />
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400 [animation-delay:150ms]" />
-            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-pink-400 [animation-delay:300ms]" />
-          </span>
-        </div>
-      ) : null}
+              Close
+            </button>
+          </>
+        ) : null}
+      </Dialog>
     </div>
   )
 }

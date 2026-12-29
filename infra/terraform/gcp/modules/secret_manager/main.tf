@@ -13,6 +13,12 @@ variable "secret_ids" {
   default     = ["litellm-api-key"]
 }
 
+variable "accessor_members" {
+  description = "IAM members granted secretAccessor on each secret"
+  type        = list(string)
+  default     = []
+}
+
 variable "labels" {
   description = "Resource labels for billing attribution"
   type        = map(string)
@@ -39,6 +45,21 @@ resource "google_secret_manager_secret_version" "placeholder" {
 
   secret      = google_secret_manager_secret.app[each.value].id
   secret_data = "placeholder-replace-me"
+}
+
+resource "google_secret_manager_secret_iam_member" "accessors" {
+  for_each = {
+    for pair in setproduct(var.secret_ids, var.accessor_members) :
+    "${pair[0]}:${pair[1]}" => {
+      secret_id = pair[0]
+      member    = pair[1]
+    }
+  }
+
+  project   = var.project_id
+  secret_id = google_secret_manager_secret.app[each.value.secret_id].secret_id
+  role      = "roles/secretmanager.secretAccessor"
+  member    = each.value.member
 }
 
 output "secret_ids" {

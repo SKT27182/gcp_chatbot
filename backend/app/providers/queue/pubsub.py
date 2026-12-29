@@ -16,14 +16,15 @@ logger = get_logger(__name__)
 class PubSubQueueClient:
     """QueueClient backed by Google Cloud Pub/Sub."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, *, topic: str | None = None) -> None:
         if not settings.gcp_project_id:
             raise ValueError("GCP_PROJECT_ID is required for Pub/Sub")
-        if not settings.pubsub_topic:
+        resolved = (topic if topic is not None else settings.pubsub_topic).strip()
+        if not resolved:
             raise ValueError("PUBSUB_TOPIC is required for Pub/Sub")
 
         self._project_id = settings.gcp_project_id
-        self._topic = settings.pubsub_topic
+        self._topic = resolved
         self._publisher = pubsub_v1.PublisherClient()
         self._topic_path = self._publisher.topic_path(self._project_id, self._topic)
         logger.info(
@@ -53,3 +54,10 @@ class PubSubQueueClient:
             message_id,
         )
         return str(message_id)
+
+    async def close(self) -> None:
+        close = getattr(self._publisher, "transport", None)
+        if close is not None:
+            closer = getattr(close, "close", None)
+            if closer is not None:
+                closer()

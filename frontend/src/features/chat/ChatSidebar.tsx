@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { lazy, Suspense, useMemo, useState } from "react"
 import {
   Loader2,
   LogOut,
@@ -12,12 +12,16 @@ import {
   Trash2,
 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { SettingsModal } from "@/components/SettingsModal"
 import { cn } from "@/lib/utils"
+import { maskEmail } from "@/lib/stringUtils"
 import type { SessionSummary } from "@/lib/api"
 import { useAuthStore } from "@/stores/authStore"
 import { useThemeStore } from "@/stores/themeStore"
-import { maskEmail } from "@/lib/stringUtils"
+import { KnowledgePanel } from "@/features/knowledge/KnowledgePanel"
+
+const SettingsModal = lazy(() =>
+  import("@/components/SettingsModal").then((module) => ({ default: module.SettingsModal })),
+)
 
 type ChatSidebarProps = {
   open: boolean
@@ -149,6 +153,7 @@ export function ChatSidebar({
             className="h-8 w-8 text-sidebar-foreground/80 hover:text-sidebar-foreground"
             onClick={onNewChat}
             title="New Chat"
+            aria-label="New chat"
             disabled={!user}
           >
             <MessageSquarePlus className="h-4 w-4" />
@@ -225,6 +230,8 @@ export function ChatSidebar({
           </>
         ) : null}
 
+        {user ? <KnowledgePanel /> : null}
+
         <div className="flex items-center justify-between border-t border-sidebar-border p-3">
           <div className="flex min-w-0 items-center gap-2.5 overflow-hidden">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-primary/30 text-xs font-semibold text-foreground">
@@ -245,6 +252,7 @@ export function ChatSidebar({
                   className="h-7 w-7 text-muted-foreground hover:text-sidebar-foreground"
                   onClick={() => setSettingsOpen(true)}
                   title="Settings"
+                  aria-label="Settings"
                 >
                   <Settings className="h-3.5 w-3.5" />
                 </Button>
@@ -255,6 +263,7 @@ export function ChatSidebar({
                   className="h-7 w-7 text-muted-foreground hover:text-sidebar-foreground"
                   onClick={() => void logout()}
                   title="Sign out"
+                  aria-label="Sign out"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                 </Button>
@@ -267,6 +276,7 @@ export function ChatSidebar({
               className="h-7 w-7 text-muted-foreground hover:text-sidebar-foreground"
               onClick={toggleTheme}
               title="Toggle theme"
+              aria-label="Toggle theme"
             >
               {theme === "dark" ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
             </Button>
@@ -274,7 +284,9 @@ export function ChatSidebar({
         </div>
       </aside>
 
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <Suspense fallback={null}>
+        <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      </Suspense>
 
       {!open ? (
         <Button

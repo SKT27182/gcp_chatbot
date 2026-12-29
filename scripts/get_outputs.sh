@@ -10,7 +10,9 @@ PROJECT_ID="${GCP_PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || t
 REGION="${GCP_REGION:-asia-south1}"
 SERVICE="gcp-chatbot-api"
 WORKER_SERVICE="gcp-chatbot-worker"
+INGEST_SERVICE="gcp-chatbot-ingest"
 TOPIC="chat-jobs"
+DOC_TOPIC="document-jobs"
 
 if [[ -z "${PROJECT_ID}" || "${PROJECT_ID}" == "(unset)" ]]; then
   echo "Set GCP_PROJECT_ID in root .env or: gcloud config set project YOUR_ID"
@@ -42,8 +44,23 @@ else
   echo "worker_cloud_run_url: <not deployed yet>"
 fi
 
+if INGEST_URL="$(gcloud run services describe "${INGEST_SERVICE}" \
+  --project="${PROJECT_ID}" \
+  --region="${REGION}" \
+  --format='value(status.url)' 2>/dev/null)"; then
+  echo "ingest_cloud_run_url: ${INGEST_URL}"
+else
+  echo "ingest_cloud_run_url: <not deployed yet>"
+fi
+
 if gcloud pubsub topics describe "${TOPIC}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
   echo "pubsub_topic: ${TOPIC}"
 else
   echo "pubsub_topic: <not created yet — run make tf-bootstrap / deploy-backend>"
+fi
+
+if gcloud pubsub topics describe "${DOC_TOPIC}" --project="${PROJECT_ID}" >/dev/null 2>&1; then
+  echo "document_pubsub_topic: ${DOC_TOPIC}"
+else
+  echo "document_pubsub_topic: <not created yet>"
 fi

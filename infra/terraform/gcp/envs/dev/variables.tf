@@ -87,6 +87,32 @@ variable "cloud_run_image" {
 variable "additional_env_vars" {
   description = "App env from root .env (LITELLM_MODEL, GCP_LOCATION, …). Required so a bare apply cannot wipe Cloud Run env. Job flags are Terraform-owned, not this map."
   type        = map(string)
+
+  validation {
+    condition = length(setintersection(
+      toset(keys(var.additional_env_vars)),
+      toset([
+        "CLOUD_PROVIDER",
+        "GCP_PROJECT_ID",
+        "GCP_REGION",
+        "FIRESTORE_DATABASE",
+        "JOBS_ENABLED",
+        "PUBSUB_TOPIC",
+        "JOB_LEASE_SECONDS",
+        "DOCUMENTS_ENABLED",
+        "DOCUMENT_PUBSUB_TOPIC",
+        "DOCUMENT_JOB_LEASE_SECONDS",
+        "DOCUMENT_WORKER_TIMEOUT_SECONDS",
+        "GCS_DOCUMENTS_BUCKET",
+        "DOCUMENT_AI_PROCESSOR",
+        "VERTEX_VECTOR_INDEX",
+        "VERTEX_VECTOR_INDEX_ENDPOINT",
+        "VERTEX_VECTOR_PUBLIC_ENDPOINT_DOMAIN",
+        "VERTEX_VECTOR_DEPLOYED_INDEX_ID",
+      ])
+    )) == 0
+    error_message = "additional_env_vars contains Terraform-owned infrastructure keys."
+  }
 }
 
 variable "allow_unauthenticated" {
@@ -133,4 +159,103 @@ variable "pubsub_dlq_subscription_id" {
   description = "Pull subscription on the DLQ for inspection"
   type        = string
   default     = "chat-jobs-dlq-pull"
+}
+
+variable "ingest_service_account_id" {
+  description = "Short SA name for the ingest Cloud Run service"
+  type        = string
+  default     = "gcp-chatbot-ingest"
+}
+
+variable "ingest_cloud_run_service" {
+  description = "Ingest worker Cloud Run service name"
+  type        = string
+  default     = "gcp-chatbot-ingest"
+}
+
+variable "ingest_max_instances" {
+  type    = number
+  default = 3
+}
+
+variable "document_pubsub_topic_id" {
+  type    = string
+  default = "document-jobs"
+}
+
+variable "document_pubsub_dlq_topic_id" {
+  type    = string
+  default = "document-jobs-dlq"
+}
+
+variable "document_pubsub_subscription_id" {
+  type    = string
+  default = "document-jobs-worker"
+}
+
+variable "document_pubsub_dlq_subscription_id" {
+  type    = string
+  default = "document-jobs-dlq-pull"
+}
+
+variable "document_pubsub_push_service_account_id" {
+  description = "Short SA name used by Pub/Sub OIDC to invoke the ingest worker"
+  type        = string
+  default     = "gcp-chatbot-docs-push"
+}
+
+variable "document_ai_location" {
+  description = "Document AI processor location (Layout Parser is regional, typically us)"
+  type        = string
+  default     = "us"
+}
+
+variable "enable_vertex_vector_search" {
+  description = "Create and deploy a Vertex Vector Search replica. Default false — a deployed index bills ~$70/month with no scale-to-zero. Flip true for a smoke test, then false to undeploy."
+  type        = bool
+  default     = false
+}
+
+variable "vertex_vector_search_location" {
+  description = "Matching Engine region (may differ from Cloud Run)"
+  type        = string
+  default     = "us-central1"
+}
+
+variable "cors_allowed_origins" {
+  description = "Comma-separated extra SPA origins (custom domain). Same value as CORS_ALLOWED_ORIGINS in root .env. Applied to the documents bucket CORS for signed PUT/GET, not only Cloud Run."
+  type        = string
+  default     = ""
+}
+
+variable "enable_monitoring" {
+  description = "Create baseline Cloud Monitoring alert policies"
+  type        = bool
+  default     = true
+}
+
+variable "monitoring_notification_email" {
+  description = "Email notification channel for alerts; required when enable_monitoring=true"
+  type        = string
+  default     = ""
+
+  validation {
+    condition = (
+      !var.enable_monitoring ||
+      length(trimspace(var.monitoring_notification_email)) > 0
+    )
+    error_message = "monitoring_notification_email is required when enable_monitoring=true; otherwise set enable_monitoring=false."
+  }
+}
+
+variable "billing_account_id" {
+  description = "Billing account ID for a project budget; empty disables budget creation"
+  type        = string
+  default     = ""
+}
+
+variable "monthly_budget_units" {
+  description = "Monthly budget in whole USD units when billing_account_id is set"
+  type        = number
+  default     = 20
 }

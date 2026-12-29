@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - name: Install backend dependencies
+        run: uv sync --frozen
+      - name: Run backend tests
+        run: uv run pytest -q
+      - name: Ruff (syntax / undefined names)
+        run: uv run --with ruff ruff check --select E9,F63,F7,F82 app tests
+      - name: Build production amd64 container
+        run: docker buildx build --platform linux/amd64 --load -t gcp-chatbot-ci .
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.4.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Lint frontend
+        run: pnpm lint
+      - name: Test frontend
+        run: pnpm test
+      - name: Build frontend
+        run: pnpm build
+
+  emulator-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.4.1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --frozen
+      - name: Install frontend dependencies and browser
+        working-directory: frontend
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+      - name: Run Firestore contracts and authenticated browser flow
+        run: |
+          npx -y firebase-tools@latest emulators:exec \
+            --config frontend/firebase.json \
+            --project demo-phase4 \
+            --only auth,firestore \
+            "cd backend && GCLOUD_PROJECT=demo-phase4 uv run pytest -q tests/providers/test_firestore_emulator.py && cd ../frontend && pnpm test:e2e"
+
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform/gcp/envs/dev
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.11.4"
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive ../..
+      - name: Initialize Terraform for validation
+        run: terraform init -backend=false -input=false
+      - name: Validate Terraform
+        run: terraform validate
+      # terraform plan needs GCP credentials and remote/local state; run `make tf-plan` locally.

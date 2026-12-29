@@ -15,6 +15,17 @@ dependencies = [
     "firebase-admin>=7.5.0",
     "google-cloud-pubsub>=2.39.1",
     "google-cloud-aiplatform>=1.38",
+    "google-cloud-storage>=3.13.0",
+    "google-cloud-documentai>=3.15.0",
+    "pypdf>=6.16.1",
+    "pillow>=12.3.0",
+]
+
+[project.optional-dependencies]
+tracing = [
+    "opentelemetry-api>=1.36.0",
+    "opentelemetry-sdk>=1.36.0",
+    "opentelemetry-exporter-gcp-trace>=1.9.0",
 ]
 
 [dependency-groups]

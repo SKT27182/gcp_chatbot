@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+import time
 
 import firebase_admin
 from firebase_admin import auth as firebase_auth
@@ -41,14 +42,17 @@ def verify_id_token(id_token: str) -> AuthUser:
     if _app is None:
         raise RuntimeError("Firebase Admin is not initialized")
 
-    decoded = firebase_auth.verify_id_token(id_token)
+    decoded = firebase_auth.verify_id_token(id_token, check_revoked=True)
     uid = decoded.get("uid") or decoded.get("sub")
     if not uid:
         raise ValueError("Token missing uid")
+    auth_time = decoded.get("auth_time")
+    if type(auth_time) is not int or auth_time <= 0 or auth_time > time.time() + 5:
+        raise ValueError("Token missing valid authentication time")
     return AuthUser(
         uid=str(uid),
         email=decoded.get("email"),
         name=decoded.get("name"),
         email_verified=bool(decoded.get("email_verified", False)),
+        auth_time=auth_time,
     )
-

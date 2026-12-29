@@ -1,11 +1,15 @@
 import { create } from "zustand"
 import type { ChatMessage, SessionSummary } from "@/lib/api"
 
+export const DRAFT_SESSION_KEY = "__draft__"
+
 type ChatState = {
   sessionId: string | null
   messages: ChatMessage[]
   draft: string
   sessions: SessionSummary[]
+  /** Explicit per-session RAG scope. Missing and empty both mean no documents. */
+  documentIdsBySession: Record<string, string[]>
   setDraft: (value: string) => void
   setSessionId: (sessionId: string | null) => void
   setMessages: (messages: ChatMessage[]) => void
@@ -20,9 +24,24 @@ type ChatState = {
   resetConversation: () => void
   clearUserState: () => void
   loadConversation: (sessionId: string, messages: ChatMessage[]) => void
+  setSessionDocumentIds: (sessionId: string | null, ids: string[]) => void
+  bindDraftDocumentIds: (sessionId: string) => void
 }
 
 const TITLE_MAX_LEN = 60
+let nextMessageId = 0
+
+export function withClientId(message: ChatMessage): ChatMessage {
+  if (message.clientId) return message
+  nextMessageId += 1
+  return {
+    ...message,
+    clientId:
+      typeof crypto !== "undefined" && "randomUUID" in crypto
+        ? crypto.randomUUID()
+        : `message-${Date.now()}-${nextMessageId}`,
+  }
+}
 
 function titleFromMessage(message: string): string {
   const cleaned = message.trim().replace(/\s+/g, " ")
@@ -39,19 +58,20 @@ export const useChatStore = create<ChatState>()((set) => ({
   messages: [],
   draft: "",
   sessions: [],
+  documentIdsBySession: {},
   setDraft: (draft) => set({ draft }),
   setSessionId: (sessionId) => set({ sessionId }),
-  setMessages: (messages) => set({ messages }),
+  setMessages: (messages) => set({ messages: messages.map(withClientId) }),
   addMessage: (message) =>
     set((state) => ({
-      messages: [...state.messages, message],
+      messages: [...state.messages, withClientId(message)],
     })),
   appendToLastAssistant: (chunk) =>
     set((state) => {
       const messages = [...state.messages]
       const last = messages[messages.length - 1]
       if (!last || last.role !== "assistant") {
-        messages.push({ role: "assistant", content: chunk, status: "streaming" })
+        messages.push(withClientId({ role: "assistant", content: chunk, status: "streaming" }))
       } else {
         messages[messages.length - 1] = {
           ...last,
@@ -94,19 +114,29 @@ export const useChatStore = create<ChatState>()((set) => ({
       }
     }),
   removeSession: (sessionId) =>
-    set((state) => ({
-      sessions: state.sessions.filter((s) => s.session_id !== sessionId),
-      ...(state.sessionId === sessionId ? { sessionId: null, messages: [], draft: "" } : {}),
-    })),
+    set((state) => {
+      const nextIds = { ...state.documentIdsBySession }
+      delete nextIds[sessionId]
+      return {
+        sessions: state.sessions.filter((s) => s.session_id !== sessionId),
+        documentIdsBySession: nextIds,
+        ...(state.sessionId === sessionId ? { sessionId: null, messages: [], draft: "" } : {}),
+      }
+    }),
   patchSession: (sessionId, patch) =>
     set((state) => ({
       sessions: state.sessions.map((s) => (s.session_id === sessionId ? { ...s, ...patch } : s)),
     })),
   resetConversation: () =>
-    set({
-      sessionId: null,
-      messages: [],
-      draft: "",
+    set((state) => {
+      const nextIds = { ...state.documentIdsBySession }
+      delete nextIds[DRAFT_SESSION_KEY]
+      return {
+        sessionId: null,
+        messages: [],
+        draft: "",
+        documentIdsBySession: nextIds,
+      }
     }),
   clearUserState: () =>
     set({
@@ -114,12 +144,32 @@ export const useChatStore = create<ChatState>()((set) => ({
       messages: [],
       draft: "",
       sessions: [],
+      documentIdsBySession: {},
     }),
   loadConversation: (sessionId, messages) =>
     set({
       sessionId,
-      messages,
+      messages: messages.map(withClientId),
       draft: "",
+    }),
+  setSessionDocumentIds: (sessionId, ids) =>
+    set((state) => ({
+      documentIdsBySession: {
+        ...state.documentIdsBySession,
+        [sessionId ?? DRAFT_SESSION_KEY]: ids,
+      },
+    })),
+  bindDraftDocumentIds: (sessionId) =>
+    set((state) => {
+      if (sessionId in state.documentIdsBySession) return state
+      const draft = state.documentIdsBySession[DRAFT_SESSION_KEY]
+      if (draft === undefined) return state
+      return {
+        documentIdsBySession: {
+          ...state.documentIdsBySession,
+          [sessionId]: draft,
+        },
+      }
     }),
 }))
 

@@ -58,3 +58,24 @@ class ChatStore(Protocol):
     ) -> bool:
         """Set the session title. Return False if the session is missing."""
         ...
+
+    async def get_session_rag_scope(
+        self,
+        session_id: str,
+        *,
+        user_id: str | None = None,
+    ) -> list[str] | None:
+        """Return persisted scope, or None when scope metadata is absent."""
+        ...
+
+    async def put_session_rag_scope(
+        self,
+        session_id: str,
+        document_ids: list[str],
+        *,
+        user_id: str | None = None,
+    ) -> list[str]:
+        """Persist an explicit per-session document scope."""
+        ...
+
+    async def close(self) -> None: ...

@@ -2,13 +2,12 @@ import { create } from "zustand"
 import {
   createUserWithEmailAndPassword,
   EmailAuthProvider,
-  onAuthStateChanged,
+  onIdTokenChanged,
   reauthenticateWithCredential,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
-  signOut,
   updatePassword,
   verifyBeforeUpdateEmail,
   type User,
@@ -20,7 +19,15 @@ import {
   isFirebaseConfigured,
 } from "@/lib/firebase"
 
+import { AuthSessionManager, type SessionWarning } from "@/lib/authSession"
+
 type AuthState = {
+  sessionToken: string | null
+  sessionGeneration: number
+  sessionWarning: SessionWarning
+  expireSession: (generation: number) => Promise<void>
+  recordActivity: () => void
+
   user: User | null
   loading: boolean
   error: string | null
@@ -42,6 +49,11 @@ type AuthState = {
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
+  sessionToken: null,
+  sessionGeneration: 0,
+  sessionWarning: null,
+  expireSession: (generation) => manager.expire(generation),
+  recordActivity: () => manager.recordActivity(),
   loading: true,
   error: null,
   configured: isFirebaseConfigured(),
@@ -52,28 +64,33 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       return () => undefined
     }
     const auth = getFirebaseAuth()
-    const unsub = onAuthStateChanged(auth, (user) => {
-      set({ user, loading: false, configured: true, error: null })
-    })
-    return unsub
+    const detach = manager.attach()
+    const unsub = onIdTokenChanged(auth, (user) => { void manager.observe(user) })
+    return () => { unsub(); detach() }
   },
 
   clearError: () => set({ error: null }),
 
   signInEmail: async (email, password) => {
     set({ error: null, loading: true })
+    manager.beginAuthentication()
     try {
-      await signInWithEmailAndPassword(getFirebaseAuth(), email, password)
+      const cred = await signInWithEmailAndPassword(getFirebaseAuth(), email, password)
+      await manager.start(cred.user)
     } catch (error) {
+      await manager.logout()
       set({ error: (error as Error).message || "Sign-in failed", loading: false })
       throw error
     }
+    finally { manager.authenticating = false }
   },
 
   signUpEmail: async (email, password) => {
     set({ error: null, loading: true })
+    manager.beginAuthentication()
     try {
       const cred = await createUserWithEmailAndPassword(getFirebaseAuth(), email, password)
+      await manager.start(cred.user)
       if (cred.user && !cred.user.emailVerified) {
         try {
           await sendEmailVerification(cred.user)
@@ -82,9 +99,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         }
       }
     } catch (error) {
+      await manager.logout()
       set({ error: (error as Error).message || "Sign-up failed", loading: false })
       throw error
     }
+    finally { manager.authenticating = false }
   },
 
   sendPasswordReset: async (email) => {
@@ -124,7 +143,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
     // Shallow clone to trigger Zustand equality check and React re-render
     const userCopy = Object.assign(Object.create(Object.getPrototypeOf(updatedUser)), updatedUser)
-    set({ user: userCopy })
+    if (manager.valid() && get().user?.uid === updatedUser.uid) set({ user: userCopy })
     return updatedUser.emailVerified
   },
 
@@ -146,44 +165,65 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     set({ error: null })
     try {
       const credential = EmailAuthProvider.credential(user.email, currentPassword)
-      await reauthenticateWithCredential(user, credential)
-      await updatePassword(user, newPassword)
+      manager.beginAuthentication()
+      try {
+        await reauthenticateWithCredential(user, credential)
+        await manager.start(user)
+        await updatePassword(user, newPassword)
+      } finally { manager.authenticating = false }
     } catch (error) {
-      set({ error: (error as Error).message || "Failed to update password" })
+      if (!manager.session) await manager.logout()
+      set({ error: (error as Error).message || "Failed to update password", loading: false })
       throw error
     }
   },
 
   signInGoogle: async () => {
     set({ error: null, loading: true })
+    manager.beginAuthentication()
     try {
-      await signInWithPopup(getFirebaseAuth(), googleProvider)
+      const cred = await signInWithPopup(getFirebaseAuth(), googleProvider)
+      await manager.start(cred.user)
     } catch (error) {
+      await manager.logout()
       set({ error: (error as Error).message || "Google sign-in failed", loading: false })
       throw error
     }
+    finally { manager.authenticating = false }
   },
 
   signInGithub: async () => {
     set({ error: null, loading: true })
+    manager.beginAuthentication()
     try {
-      await signInWithPopup(getFirebaseAuth(), githubProvider)
+      const cred = await signInWithPopup(getFirebaseAuth(), githubProvider)
+      await manager.start(cred.user)
     } catch (error) {
+      await manager.logout()
       set({ error: (error as Error).message || "GitHub sign-in failed", loading: false })
       throw error
     }
+    finally { manager.authenticating = false }
   },
 
   logout: async () => {
     set({ error: null })
-    await signOut(getFirebaseAuth())
-    set({ user: null })
+    await manager.logout()
   },
 
   getIdToken: async () => {
     const user = get().user
-    if (!user) return null
-    return user.getIdToken()
+    if (!user || !manager.valid()) return null
+    const generation = get().sessionGeneration
+    const token = await user.getIdToken()
+    if (get().sessionGeneration !== generation || !manager.valid()) throw new DOMException("Login changed", "AbortError")
+    return token
   },
 }))
 
+
+const manager = new AuthSessionManager((user, session, generation, warning, message) => {
+  useAuthStore.setState({ user, sessionToken: session?.token ?? null, sessionGeneration: generation,
+    sessionWarning: warning, loading: manager.authenticating && !user,
+    ...(message ? { error: message } : user ? { error: null } : {}) })
+})

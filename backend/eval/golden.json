@@ -1,0 +1,26 @@
+{
+  "documents": [
+    {
+      "id": "photosynthesis",
+      "filename": "plants.txt",
+      "text": "Photosynthesis converts sunlight, water, and carbon dioxide into sugar and oxygen."
+    },
+    {
+      "id": "gravity",
+      "filename": "physics.txt",
+      "text": "Newton described gravity as a force attracting masses toward each other."
+    }
+  ],
+  "cases": [
+    {
+      "query": "How do plants make sugar from sunlight?",
+      "expected_document_ids": ["photosynthesis"],
+      "sample_answer": "Plants use photosynthesis [1]."
+    },
+    {
+      "query": "What force attracts masses?",
+      "expected_document_ids": ["gravity"],
+      "sample_answer": "Gravity [1]."
+    }
+  ]
+}

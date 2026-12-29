@@ -32,10 +32,88 @@ resource "google_firestore_database" "chat" {
   deletion_policy         = "DELETE"
 }
 
+resource "google_firestore_field" "job_outbox_ttl" {
+  project    = var.project_id
+  database   = google_firestore_database.chat.name
+  collection = "job_outbox"
+  field      = "expires_at"
+
+  ttl_config {}
+}
+
+resource "google_firestore_field" "auth_session_ttl" {
+  project    = var.project_id
+  database   = google_firestore_database.chat.name
+  collection = "auth_sessions"
+  field      = "purge_after"
+
+  ttl_config {}
+}
+
+resource "google_firestore_field" "document_cleanup_lookup" {
+  project    = var.project_id
+  database   = google_firestore_database.chat.name
+  collection = "documents"
+  field      = "cleanup_pending"
+
+  index_config {
+    indexes {
+      order       = "ASCENDING"
+      query_scope = "COLLECTION_GROUP"
+    }
+    indexes {
+      order       = "ASCENDING"
+      query_scope = "COLLECTION"
+    }
+    indexes {
+      order       = "DESCENDING"
+      query_scope = "COLLECTION"
+    }
+  }
+}
+
+resource "google_firestore_index" "document_reconciliation" {
+  project     = var.project_id
+  database    = google_firestore_database.chat.name
+  collection  = "documents"
+  query_scope = "COLLECTION_GROUP"
+
+  fields {
+    field_path = "status"
+    order      = "ASCENDING"
+  }
+  fields {
+    field_path = "updated_at"
+    order      = "ASCENDING"
+  }
+}
+
 output "database_name" {
   value = google_firestore_database.chat.name
 }
 
 output "database_id" {
   value = google_firestore_database.chat.name
+}
+
+# Durable per-user library rebuild discovery after process restarts.
+resource "google_firestore_field" "chunking_rebuild_lookup" {
+  project    = var.project_id
+  database   = google_firestore_database.chat.name
+  collection = "settings"
+  field      = "rebuild_pending"
+  index_config {
+    indexes {
+      order       = "ASCENDING"
+      query_scope = "COLLECTION_GROUP"
+    }
+    indexes {
+      order       = "ASCENDING"
+      query_scope = "COLLECTION"
+    }
+    indexes {
+      order       = "DESCENDING"
+      query_scope = "COLLECTION"
+    }
+  }
 }

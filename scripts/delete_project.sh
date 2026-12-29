@@ -58,6 +58,12 @@ if [[ -f "${TF_DIR}/terraform.tfstate.backup" ]]; then
 fi
 # Drop empty state leftovers if any
 rm -f "${TF_DIR}/.terraform.tfstate.lock.info" 2>/dev/null || true
+if [[ -f "${TF_DIR}/backend.hcl" ]]; then
+  bak="${TF_DIR}/backend.hcl.${PROJECT_ID}.${stamp}.bak"
+  mv "${TF_DIR}/backend.hcl" "${bak}"
+  echo "    Moved backend.hcl → $(basename "${bak}")"
+fi
+rm -rf "${TF_DIR}/.terraform"
 
 # Firebase CLI project pointer for the deleted project
 FIREBASERC="${FRONTEND_DIR}/.firebaserc"

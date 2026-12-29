@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import os
 from typing import Any
 
@@ -9,7 +10,7 @@ from litellm import acompletion
 
 from app.core.config import Settings
 from app.providers.llm.models import get_vertex_model
-from app.schema import ChatMessage
+from app.schema import ChatMessage, ImagePart
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -48,7 +49,6 @@ class LiteLLMClient:
         base_url = settings.litellm_base_url.strip()
 
         if self._model.startswith("vertex_ai/"):
-            # Auth = ADC / Cloud Run SA — do not require LITELLM_API_KEY
             if not settings.gcp_project_id:
                 raise ValueError("GCP_PROJECT_ID is required for vertex_ai/* models")
             self._extra["vertex_project"] = settings.gcp_project_id
@@ -65,13 +65,11 @@ class LiteLLMClient:
                     "(Google AI Studio key)."
                 )
             self._extra["api_key"] = api_key
-            # LiteLLM also reads GEMINI_API_KEY for this provider prefix
             os.environ.setdefault("GEMINI_API_KEY", api_key)
             os.environ.setdefault("LITELLM_API_KEY", api_key)
             if base_url:
                 self._extra["api_base"] = base_url
         else:
-            # openai/*, azure/*, etc.
             if api_key:
                 self._extra["api_key"] = api_key
                 os.environ.setdefault("LITELLM_API_KEY", api_key)
@@ -88,8 +86,6 @@ class LiteLLMClient:
             raise ValueError("GCP_PROJECT_ID is required for vertex_ai/* models")
         extra: dict[str, Any] = {
             "vertex_project": self._settings.gcp_project_id,
-            # LiteLLM pops either name; Model Garden defaults a missing location
-            # to us-central1 even when GCP_LOCATION=global.
             "vertex_location": location,
             "vertex_ai_location": location,
         }
@@ -101,7 +97,7 @@ class LiteLLMClient:
     def _completion_kwargs(
         self,
         *,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         model: str | None,
         stream: bool,
     ) -> dict[str, Any]:
@@ -126,8 +122,13 @@ class LiteLLMClient:
         *,
         system_instruction: str | None = None,
         model: str | None = None,
+        images: list[ImagePart] | None = None,
     ) -> str:
-        payload = self._build_payload(messages, system_instruction=system_instruction)
+        payload = self._build_payload(
+            messages,
+            system_instruction=system_instruction,
+            images=images,
+        )
         kwargs = self._completion_kwargs(messages=payload, model=model, stream=False)
 
         response = await acompletion(**kwargs)
@@ -142,8 +143,13 @@ class LiteLLMClient:
         *,
         system_instruction: str | None = None,
         model: str | None = None,
+        images: list[ImagePart] | None = None,
     ):
-        payload = self._build_payload(messages, system_instruction=system_instruction)
+        payload = self._build_payload(
+            messages,
+            system_instruction=system_instruction,
+            images=images,
+        )
         kwargs = self._completion_kwargs(messages=payload, model=model, stream=True)
 
         stream = await acompletion(**kwargs)
@@ -161,8 +167,9 @@ class LiteLLMClient:
         messages: list[ChatMessage],
         *,
         system_instruction: str | None = None,
-    ) -> list[dict[str, str]]:
-        payload: list[dict[str, str]] = [
+        images: list[ImagePart] | None = None,
+    ) -> list[dict[str, Any]]:
+        payload: list[dict[str, Any]] = [
             {"role": "system", "content": system_instruction or DEFAULT_SYSTEM}
         ]
         for message in messages:
@@ -171,6 +178,34 @@ class LiteLLMClient:
             role = "assistant" if message.role == "assistant" else "user"
             payload.append({"role": role, "content": message.content})
 
+        if images:
+            self._attach_images(payload, images)
+
         if not any(item["role"] == "user" for item in payload):
             raise ValueError("Cannot generate a reply with an empty message list")
         return payload
+
+    @staticmethod
+    def _attach_images(payload: list[dict[str, Any]], images: list[ImagePart]) -> None:
+        """Attach figure bytes to the last user turn as Gemini image parts."""
+        for index in range(len(payload) - 1, -1, -1):
+            if payload[index]["role"] != "user":
+                continue
+            text = payload[index]["content"]
+            parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
+            for image in images:
+                encoded = base64.b64encode(image.data).decode("ascii")
+                parts.append(
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": f"data:{image.mime_type};base64,{encoded}",
+                        },
+                    }
+                )
+            payload[index]["content"] = parts
+            return
+        raise ValueError("Cannot attach images without a user message")
+
+    async def close(self) -> None:
+        return None

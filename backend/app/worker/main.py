@@ -96,7 +96,7 @@ def create_worker_app(settings: Settings | None = None) -> FastAPI:
             logger.warning("Malformed Pub/Sub push: %s", exc)
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Malformed Pub/Sub message: {exc}",
+                detail="malformed_pubsub_message",
             ) from exc
 
         processor: TitleJobProcessor = request.app.state.processor
@@ -105,7 +105,7 @@ def create_worker_app(settings: Settings | None = None) -> FastAPI:
             "Pub/Sub push job_id=%s user_id=%s session_id=%s delivery=%s message_id=%s",
             envelope.job_id,
             envelope.user_id,
-            envelope.payload.session_id,
+            envelope.session_id,
             delivery,
             push.message.messageId or push.message.message_id,
         )

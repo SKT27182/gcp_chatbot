@@ -1,13 +1,15 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowUp, Loader2, Square } from "lucide-react"
 import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react"
 import { ChatSidebar } from "@/features/chat/ChatSidebar"
 import { MessageList } from "@/features/chat/MessageList"
 import { ModelPicker } from "@/features/chat/ModelPicker"
-import { deleteSession, getSession, listModels, listSessions, streamChat } from "@/lib/api"
+import { deleteSession, getRagSettings, getSession, isDocumentRetrievable, listDocuments, listModels, listSessions, MAX_RAG_DOCUMENTS, putRagSettings, streamChat, type DocumentRecord, type RagOptions, type RagSettings } from "@/lib/api"
 import { useAuthStore } from "@/stores/authStore"
-import { buildLocalSessionSummary, titleFromMessage, useChatStore } from "@/stores/chatStore"
+import { buildLocalSessionSummary, DRAFT_SESSION_KEY, titleFromMessage, useChatStore } from "@/stores/chatStore"
 import { useChatPrefsStore } from "@/stores/chatPrefsStore"
+import { documentQueryKey, ragSettingsQueryKey } from "@/lib/queryKeys"
+import { finishCurrentStream } from "@/features/chat/streamLifecycle"
 
 import { LandingPage } from "@/features/auth/LandingPage"
 import { EmailVerificationPage } from "@/features/auth/EmailVerificationPage"
@@ -34,6 +36,25 @@ async function waitForGeneratedTitle(opts: {
   }
 }
 
+function ragForTurn(
+  settings: RagSettings | undefined,
+  sessionId: string | null,
+  documentIdsBySession: Record<string, string[]>,
+  documents: DocumentRecord[],
+): RagOptions | undefined {
+  if (!settings) return { enabled: false, document_ids: [] }
+  const ready = new Set(
+    documents.filter(isDocumentRetrievable).map((doc) => doc.document_id),
+  )
+  const selected = documentIdsBySession[sessionId ?? DRAFT_SESSION_KEY] ?? []
+  const scoped = selected.filter((id) => ready.has(id)).slice(0, MAX_RAG_DOCUMENTS)
+  return {
+    enabled: settings.enabled && scoped.length > 0,
+    backend: settings.default_backend,
+    document_ids: scoped,
+  }
+}
+
 export function ChatPage() {
   const queryClient = useQueryClient()
   const user = useAuthStore((s) => s.user)
@@ -55,6 +76,9 @@ export function ChatPage() {
     resetConversation,
     clearUserState,
     loadConversation,
+    documentIdsBySession,
+    bindDraftDocumentIds,
+    setSessionDocumentIds,
   } = useChatStore()
   const sidebarOpen = useChatPrefsStore((s) => s.sidebarOpen)
   const selectedModel = useChatPrefsStore((s) => s.selectedModel)
@@ -64,17 +88,57 @@ export function ChatPage() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
   const titlePollAbortRef = useRef<AbortController | null>(null)
+  const sessionLoadAbortRef = useRef<AbortController | null>(null)
+  const sessionLoadGenRef = useRef(0)
   const streamGenRef = useRef(0)
   const [loadingSessionId, setLoadingSessionId] = useState<string | null>(null)
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [isStreaming, setIsStreaming] = useState(false)
-
   const modelsQuery = useQuery({
     queryKey: ["models"],
     queryFn: listModels,
     staleTime: 5 * 60_000,
     retry: 1,
+    enabled: Boolean(user),
+  })
+  const docsQuery = useQuery({
+    queryKey: documentQueryKey(user?.uid),
+    queryFn: listDocuments,
+    staleTime: 10_000,
+    enabled: Boolean(user),
+  })
+
+  const ragSettingsQuery = useQuery({
+    queryKey: ragSettingsQueryKey(user?.uid),
+    queryFn: getRagSettings,
+    staleTime: 30_000,
+    enabled: Boolean(user),
+  })
+  const useKnowledge = ragSettingsQuery.data?.enabled ?? true
+  const ragSettingsMutation = useMutation({
+    mutationFn: putRagSettings,
+    onMutate: async (update) => {
+      const key = ragSettingsQueryKey(user?.uid)
+      await queryClient.cancelQueries({ queryKey: key })
+      const previous = queryClient.getQueryData<RagSettings>(key)
+      if (previous) {
+        queryClient.setQueryData<RagSettings>(key, { ...previous, ...update })
+      }
+      return { previous, key }
+    },
+    onError: (error, _update, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(context.key, context.previous)
+      }
+      setLoadError((error as Error).message || "Failed to save Knowledge settings")
+    },
+    onSuccess: (settings) => {
+      queryClient.setQueryData(ragSettingsQueryKey(user?.uid), settings)
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ragSettingsQueryKey(user?.uid) })
+    },
   })
 
   const catalog = modelsQuery.data
@@ -109,6 +173,8 @@ export function ChatPage() {
     setIsStreaming(false)
   }, [])
 
+  const authGeneration = useAuthStore(s => s.sessionGeneration)
+  const lastAuthGenerationRef = useRef(authGeneration)
   const lastUidRef = useRef<string | null | undefined>(undefined)
   useEffect(() => {
     const uid = user?.uid ?? null
@@ -119,12 +185,25 @@ export function ChatPage() {
       }
       return
     }
-    if (lastUidRef.current === uid) return
+    if (lastUidRef.current === uid && lastAuthGenerationRef.current === authGeneration) return
+    lastAuthGenerationRef.current = authGeneration
+    const previousUid = lastUidRef.current
     lastUidRef.current = uid
     invalidateActiveStream()
+    sessionLoadGenRef.current += 1
+    sessionLoadAbortRef.current?.abort()
     clearUserState()
+    setLoadError(null)
+    setLoadingSessionId(null)
+    setDeletingSessionId(null)
+    void queryClient.cancelQueries({ queryKey: ["sessions"] })
+    void queryClient.cancelQueries({ queryKey: ragSettingsQueryKey(previousUid) })
+    void queryClient.cancelQueries({ queryKey: documentQueryKey(previousUid) })
     void queryClient.removeQueries({ queryKey: ["sessions"] })
-  }, [user?.uid, clearUserState, queryClient, invalidateActiveStream])
+    void queryClient.removeQueries({ queryKey: ragSettingsQueryKey(previousUid) })
+    void queryClient.removeQueries({ queryKey: documentQueryKey(previousUid) })
+    void queryClient.removeQueries({ queryKey: ["rag-backends"] })
+  }, [user?.uid, authGeneration, clearUserState, queryClient, invalidateActiveStream])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" })
@@ -135,6 +214,7 @@ export function ChatPage() {
       streamGenRef.current += 1
       abortRef.current?.abort()
       titlePollAbortRef.current?.abort()
+      sessionLoadAbortRef.current?.abort()
     }
   }, [])
 
@@ -174,6 +254,7 @@ export function ChatPage() {
           onSession: (id) => {
             if (!streamIsCurrent()) return
             activeSessionId = id
+            bindDraftDocumentIds(id)
             setSessionId(id)
             // User turn is already persisted on the server at this point.
             upsertSession({
@@ -189,12 +270,12 @@ export function ChatPage() {
             assistantText += chunk
             appendToLastAssistant(chunk)
           },
-          onDone: (id) => {
+          onDone: (id, citations) => {
             if (!streamIsCurrent()) return
             completed = true
             activeSessionId = id
             setSessionId(id)
-            replaceLastAssistant({ content: assistantText, status: "done" })
+            replaceLastAssistant({ content: assistantText, status: "done", citations })
             upsertSession(buildLocalSessionSummary(id, message, assistantText || "…"))
             void queryClient.invalidateQueries({ queryKey: ["sessions"] })
 
@@ -222,6 +303,7 @@ export function ChatPage() {
           },
         },
         selectedModel,
+        ragForTurn(ragSettingsQuery.data, sessionId, documentIdsBySession, docsQuery.data ?? []),
       )
     } catch (error) {
       if (!streamIsCurrent()) return
@@ -237,8 +319,7 @@ export function ChatPage() {
         replaceLastAssistant({ content: detail, status: "error" })
       }
     } finally {
-      setIsStreaming(false)
-      if (streamIsCurrent()) {
+      if (finishCurrentStream(streamIsCurrent, () => setIsStreaming(false))) {
         abortRef.current = null
         if (activeSessionId && !completed) {
           // Refresh sidebar after abort/error — user message is in Firestore.
@@ -276,25 +357,43 @@ export function ChatPage() {
     invalidateActiveStream()
     setLoadError(null)
     setLoadingSessionId(id)
+    sessionLoadGenRef.current += 1
+    const loadGen = sessionLoadGenRef.current
+    sessionLoadAbortRef.current?.abort()
+    const controller = new AbortController()
+    sessionLoadAbortRef.current = controller
+    const loadIsCurrent = () => loadGen === sessionLoadGenRef.current
     try {
-      const history = await getSession(id)
+      const history = await getSession(id, controller.signal)
+      if (!loadIsCurrent()) return
       const chatMessages = history.messages
         .filter((m) => m.role === "user" || m.role === "assistant")
-        .map((m) => ({ role: m.role as "user" | "assistant", content: m.content }))
+        .map((m) => ({
+          role: m.role as "user" | "assistant",
+          content: m.content,
+          citations: m.citations,
+        }))
       loadConversation(history.session_id, chatMessages)
+      setSessionDocumentIds(history.session_id, history.rag_document_ids ?? [])
       // Do not overwrite server/LLM titles from the first user message.
       if (window.matchMedia("(max-width: 767px)").matches) {
         setSidebarOpen(false)
       }
     } catch (error) {
+      if (!loadIsCurrent() || (error as Error).name === "AbortError") return
       setLoadError((error as Error).message || "Failed to load chat")
     } finally {
-      setLoadingSessionId(null)
+      if (loadIsCurrent()) {
+        sessionLoadAbortRef.current = null
+        setLoadingSessionId(null)
+      }
     }
   }
 
   function handleNewChat() {
     invalidateActiveStream()
+    sessionLoadGenRef.current += 1
+    sessionLoadAbortRef.current?.abort()
     resetConversation()
     setLoadError(null)
     if (window.matchMedia("(max-width: 767px)").matches) {
@@ -303,21 +402,30 @@ export function ChatPage() {
   }
 
   async function handleDeleteSession(id: string) {
+    const generation = useAuthStore.getState().sessionGeneration
+    const stillCurrent = () => generation === useAuthStore.getState().sessionGeneration
     const title =
       (sessionsQuery.data ?? sessions).find((s) => s.session_id === id)?.title || "this chat"
     if (!window.confirm(`Delete “${title}”? This removes the whole conversation permanently.`)) {
       return
     }
+    if (id === sessionId) {
+      invalidateActiveStream()
+      sessionLoadGenRef.current += 1
+      sessionLoadAbortRef.current?.abort()
+    }
     setLoadError(null)
     setDeletingSessionId(id)
     try {
       await deleteSession(id)
+      if (!stillCurrent()) return
       removeSession(id)
       void queryClient.invalidateQueries({ queryKey: ["sessions"] })
     } catch (error) {
+      if (!stillCurrent() || (error as Error).name === "AbortError") return
       setLoadError((error as Error).message || "Failed to delete chat")
     } finally {
-      setDeletingSessionId(null)
+      if (stillCurrent()) setDeletingSessionId(null)
     }
   }
 
@@ -333,7 +441,12 @@ export function ChatPage() {
     return <LandingPage />
   }
 
-  if (!user.emailVerified && user.providerData.some((p) => p.providerId === "password")) {
+  const authEmulator = Boolean(import.meta.env.VITE_FIREBASE_AUTH_EMULATOR_URL)
+  if (
+    !authEmulator &&
+    !user.emailVerified &&
+    user.providerData.some((p) => p.providerId === "password")
+  ) {
     return <EmailVerificationPage />
   }
 
@@ -400,6 +513,23 @@ export function ChatPage() {
                     disabled={isStreaming || Boolean(loadingSessionId)}
                     onSelect={setSelectedModel}
                   />
+                  <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      checked={useKnowledge}
+                      onChange={(event) => {
+                        const enabled = event.target.checked
+                        ragSettingsMutation.mutate({ enabled })
+                      }}
+                      disabled={
+                        isStreaming ||
+                        ragSettingsQuery.isPending ||
+                        ragSettingsMutation.isPending
+                      }
+                      className="h-3 w-3 accent-primary"
+                    />
+                    Knowledge
+                  </label>
                 </div>
 
                 {isStreaming ? (

@@ -100,9 +100,11 @@ class FirestoreChatStore:
             data = doc.to_dict() or {}
             messages.append(
                 ChatMessage(
+                    message_id=str(data.get("message_id") or doc.id),
                     role=data.get("role", "user"),
                     content=data.get("content", ""),
                     created_at=data.get("created_at"),
+                    citations=data.get("citations"),
                 )
             )
         return messages
@@ -136,20 +138,26 @@ class FirestoreChatStore:
         if last:
             meta["preview"] = _truncate(last.content, 80)
 
-        await session_ref.set(meta, merge=True)
-
         batch = self._client.batch()
+        batch.set(session_ref, meta, merge=True)
         for message in messages:
             created_at = message.created_at or now
-            doc_ref = messages_ref.document()
-            batch.set(
-                doc_ref,
-                {
-                    "role": message.role,
-                    "content": message.content,
-                    "created_at": created_at,
-                },
+            doc_ref = (
+                messages_ref.document(message.message_id)
+                if message.message_id
+                else messages_ref.document()
             )
+            payload: dict[str, object] = {
+                "message_id": message.message_id or doc_ref.id,
+                "role": message.role,
+                "content": message.content,
+                "created_at": created_at,
+            }
+            if message.citations:
+                payload["citations"] = [
+                    c.model_dump(exclude={"image_url"}) for c in message.citations
+                ]
+            batch.set(doc_ref, payload)
         await batch.commit()
 
     async def list_sessions(
@@ -232,3 +240,43 @@ class FirestoreChatStore:
             cleaned,
         )
         return True
+
+    async def get_session_rag_scope(
+        self,
+        session_id: str,
+        *,
+        user_id: str | None = None,
+    ) -> list[str] | None:
+        snap = await self._session_ref(session_id, user_id=user_id).get()
+        if not snap.exists:
+            return None
+        data = snap.to_dict() or {}
+        raw = data.get("rag_document_ids")
+        if not isinstance(raw, list):
+            return None
+        return [str(item) for item in raw]
+
+    async def put_session_rag_scope(
+        self,
+        session_id: str,
+        document_ids: list[str],
+        *,
+        user_id: str | None = None,
+    ) -> list[str]:
+        unique = list(dict.fromkeys(document_ids))[:25]
+        now = datetime.now(UTC)
+        payload: dict[str, object] = {
+            "rag_document_ids": unique,
+            "updated_at": now,
+        }
+        if user_id:
+            payload["user_id"] = user_id
+        await self._session_ref(session_id, user_id=user_id).set(payload, merge=True)
+        return unique
+
+    async def close(self) -> None:
+        close = getattr(self._client, "close", None)
+        if close is not None:
+            result = close()
+            if hasattr(result, "__await__"):
+                await result

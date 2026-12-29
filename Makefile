@@ -20,10 +20,11 @@ export BUILD
 .DEFAULT_GOAL := help
 
 .PHONY: help install install-backend install-frontend env \
-	dev dev-backend dev-frontend dev-worker \
+	dev dev-backend dev-frontend dev-worker dev-ingest \
 	test test-backend build build-frontend build-backend \
 	deploy deploy-backend deploy-frontend ensure-firebase show-outputs push-secrets \
-	tf-init tf-bootstrap tf-plan tf-apply tf-destroy delete-project lint
+	tf-init tf-bootstrap tf-plan tf-apply tf-destroy delete-project \
+	ensure-firestore-indexes ensure-tfstate lint eval dlq-list dlq-replay vertex-smoke test-frontend
 
 help: ## Show this help
 	@echo "GCP Chatbot Make targets"
@@ -39,7 +40,6 @@ help: ## Show this help
 	@echo "  VITE_API_BASE_URL (frontend/.env — set Cloud Run URL after make show-outputs)"
 	@echo "  LITELLM_API_KEY  (root .env — API-key models only; skip for vertex_ai/*)"
 	@echo "  LITELLM_MODEL    (root .env — local + Cloud Run via deploy-backend)"
-	@echo "  JOBS_ENABLED     (local title jobs only; Cloud Run always true via Terraform)"
 	@echo "  Local Firestore: gcloud auth application-default login (or SA JSON path)"
 	@echo ""
 	@echo "Active project: $(or $(GCP_PROJECT_ID),<none>)"
@@ -74,15 +74,37 @@ dev-backend: ## Run FastAPI with reload on :8000
 dev-worker: ## Run title worker FastAPI on :8081 (optional; needs JOBS_ENABLED + Pub/Sub)
 	cd $(BACKEND) && uv run uvicorn app.worker.main:app --reload --host 0.0.0.0 --port 8081
 
+dev-ingest: ## Run ingest worker FastAPI on :8082 (optional; needs DOCUMENTS_ENABLED + GCS)
+	cd $(BACKEND) && uv run uvicorn app.worker.ingest:app --reload --host 0.0.0.0 --port 8082
+
 dev-frontend: ## Run Vite on :5173
 	cd $(FRONTEND) && pnpm dev
 
 # ── Quality ──────────────────────────────────────────────────────────────────
 
-test: test-backend ## Run all tests
+test: test-backend test-frontend ## Run backend pytest + frontend Vitest
 
 test-backend: ## Run backend pytest
 	cd $(BACKEND) && uv run pytest -q
+
+test-frontend: ## Run frontend Vitest
+	cd $(FRONTEND) && pnpm test
+
+eval: ## Run the RAG golden eval harness
+	cd $(BACKEND) && uv run python eval/harness.py
+
+dlq-list: ## Pull a sample of Pub/Sub DLQ messages
+	$(ROOT)/scripts/dlq.sh list all
+
+dlq-replay: ## Print DLQ replay guidance
+	$(ROOT)/scripts/dlq.sh replay all
+
+vertex-smoke: ## Print the Vertex Vector Search deploy/undeploy loop
+	@echo "1. Set enable_vertex_vector_search=true in terraform.tfvars"
+	@echo "2. make tf-apply  # wait 10-30 min for index deploy"
+	@echo "3. make deploy-backend  # VERTEX_VECTOR_* env comes from Terraform"
+	@echo "4. Reindex a document onto Vertex and run a RAG chat"
+	@echo "5. Set enable_vertex_vector_search=false and make tf-apply to undeploy"
 
 lint: ## Lint frontend (oxlint)
 	cd $(FRONTEND) && pnpm lint
@@ -135,8 +157,15 @@ show-outputs: ## Print Cloud Run URL for .env
 # Always run from envs/dev (repo root has no .tf files — plain `terraform init` is wrong)
 TF_DIR := $(ROOT)/infra/terraform/gcp/envs/dev
 
-tf-init: ## terraform init (envs/dev)
-	cd $(TF_DIR) && terraform init
+tf-init: ## terraform init (uses backend.hcl when remote state is configured)
+	cd $(TF_DIR) && if test -f backend.hcl; then \
+		terraform init -backend-config=backend.hcl; \
+	else \
+		terraform init; \
+	fi
+
+ensure-tfstate: ## Create versioned GCS state bucket + backend.hcl
+	$(ROOT)/scripts/ensure_tfstate_bucket.sh
 
 tf-bootstrap: ## First terraform apply — hello Cloud Run placeholder (refuses if a real image is live)
 	$(ROOT)/scripts/tf.sh apply --bootstrap
@@ -147,12 +176,15 @@ tf-plan: ## terraform plan using the live Cloud Run image + root .env app knobs
 tf-apply: ## terraform apply without replacing a live image with hello
 	$(ROOT)/scripts/tf.sh apply
 
+ensure-firestore-indexes: ## Idempotent gcloud create of rag_chunks vector indexes
+	$(ROOT)/scripts/ensure_firestore_vector_indexes.sh
+
 tf-destroy: ## Destroy Terraform infra + disable Firebase Hosting (keeps GCP project)
 ifeq ($(strip $(GCP_PROJECT_ID)),)
 	$(error No project set. Put GCP_PROJECT_ID in root .env)
 endif
 	@echo "Using GCP_PROJECT_ID=$(GCP_PROJECT_ID)"
-	$(ROOT)/scripts/destroy_infra.sh
+	CONFIRM=$(CONFIRM) $(ROOT)/scripts/destroy_infra.sh
 
 delete-project: ## Delete GCP project + clear local TF state (requires CONFIRM=yes)
 ifeq ($(strip $(GCP_PROJECT_ID)),)

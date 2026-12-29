@@ -23,7 +23,9 @@ class _FakeLLM:
         *,
         system_instruction: str | None = None,
         model: str | None = None,
+        images=None,
     ) -> str:
+        _ = images
         _ = system_instruction
         self.last_model = model
         last_user = next(m.content for m in reversed(messages) if m.role == "user")
@@ -35,7 +37,9 @@ class _FakeLLM:
         *,
         system_instruction: str | None = None,
         model: str | None = None,
+        images=None,
     ) -> AsyncIterator[str]:
+        _ = images
         text = await self.generate(
             messages,
             system_instruction=system_instruction,
@@ -271,8 +275,9 @@ def test_chat_stream_error_keeps_user_message_only(monkeypatch: pytest.MonkeyPat
             *,
             system_instruction: str | None = None,
             model: str | None = None,
+            images=None,
         ) -> str:
-            _ = messages, system_instruction, model
+            _ = messages, system_instruction, model, images
             return "unused"
 
         async def generate_stream(
@@ -281,8 +286,9 @@ def test_chat_stream_error_keeps_user_message_only(monkeypatch: pytest.MonkeyPat
             *,
             system_instruction: str | None = None,
             model: str | None = None,
+            images=None,
         ) -> AsyncIterator[str]:
-            _ = messages, system_instruction, model
+            _ = messages, system_instruction, model, images
             yield "partial-"
             raise RuntimeError("simulated LLM failure")
 
@@ -340,14 +346,13 @@ def test_list_models_is_public(client: TestClient) -> None:
     ids = {item["id"] for item in body["models"]}
     assert "vertex_ai/gemini-3.5-flash-lite" in ids
     assert "vertex_ai/gemini-3.7-flash" in ids
-    assert "vertex_ai/openai/gpt-oss-20b-maas" in ids
-    assert "vertex_ai/qwen/qwen3-next-80b-a3b-instruct-maas" in ids
-    assert "vertex_ai/google/gemma-4-26b-a4b-it-maas" in ids
+    assert "vertex_ai/gemini-2.5-pro" in ids
+    assert not any("gpt-oss" in item or "llama" in item or "qwen" in item or "gemma" in item for item in ids)
     assert not any(
         "claude" in item or "xai/" in item or "grok" in item or "mistral" in item or "codestral" in item
         for item in ids
     )
-    assert all(item["id"].startswith("vertex_ai/") for item in body["models"])
+    assert all(item["id"].startswith("vertex_ai/gemini-") for item in body["models"])
 
 
 def test_chat_unknown_model_is_400(client: TestClient) -> None:
@@ -378,7 +383,7 @@ def test_chat_omitted_model_uses_catalog_default(client: TestClient) -> None:
 def test_chat_uses_requested_catalog_model(client: TestClient) -> None:
     response = client.post(
         "/chat",
-        json={"message": "Hello", "model": "vertex_ai/openai/gpt-oss-20b-maas"},
+        json={"message": "Hello", "model": "vertex_ai/gemini-2.5-pro"},
     )
     assert response.status_code == 200
-    assert client.app.state.fake_llm.last_model == "vertex_ai/openai/gpt-oss-20b-maas"
+    assert client.app.state.fake_llm.last_model == "vertex_ai/gemini-2.5-pro"

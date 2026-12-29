@@ -8,6 +8,7 @@ from app.providers.job_store.base import JobStore
 from app.providers.queue.base import QueueClient
 from app.schema import GenerateSessionTitlePayload, JobEnvelope
 from app.utils.logger import get_logger
+from app.utils.request_context import current_request_id
 
 logger = get_logger(__name__)
 
@@ -63,6 +64,7 @@ class TitleJobService:
                 payload=GenerateSessionTitlePayload(session_id=session_id),
                 created_at=now,
                 requested_at=now,
+                request_id=current_request_id(),
             )
             await self._queue.publish(envelope)
             logger.info(

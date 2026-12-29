@@ -28,6 +28,7 @@ async def list_models(request: Request) -> ModelListResponse:
                 family=model.family,
                 label=model.label,
                 location=model.location,
+                multimodal=model.multimodal,
             )
             for model in list_vertex_models()
         ],

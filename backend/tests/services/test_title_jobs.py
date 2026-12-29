@@ -231,7 +231,7 @@ async def test_processor_failed_retry_marks_failed() -> None:
     record = await jobs.get_job(user_id="u1", job_id=envelope.job_id)
     assert record is not None
     assert record.status == "failed"
-    assert "llm boom" in (record.last_error or "")
+    assert record.last_error == "title_generation_failed"
 
 
 @pytest.mark.asyncio

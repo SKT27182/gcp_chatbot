@@ -11,6 +11,7 @@ source "${SCRIPT_DIR}/_tf_common.sh"
 
 TF_DIR="$(tf_dir)"
 PROJECT_ID="$(tf_require_project)"
+CONFIRM="${CONFIRM:-}"
 
 if ! command -v terraform >/dev/null 2>&1; then
   echo "terraform CLI required"
@@ -22,10 +23,15 @@ echo "    project=${PROJECT_ID}"
 echo "    This removes Cloud Run, Firestore, Artifact Registry, secrets, SA IAM, etc."
 echo ""
 
-# Cloud Run may have deletion_protection=true from earlier applies — clear it first.
-# Pass the live image so this apply cannot replace a running service with hello.
-# Auth/network describe failures are fatal; only a confirmed NOT_FOUND skips apply.
-echo "==> Ensuring Cloud Run deletion_protection=false (so destroy can proceed)"
+if [[ "${CONFIRM}" != "${PROJECT_ID}" ]]; then
+  echo "Refusing destructive operation without the exact project id." >&2
+  echo "Re-run: make tf-destroy CONFIRM=${PROJECT_ID}" >&2
+  exit 1
+fi
+
+# Pass the live image only as required Terraform input. Never apply pending
+# configuration before destroy; legacy deletion protection must be remediated
+# explicitly if Terraform reports it.
 REGION="${GCP_REGION:-asia-south1}"
 IMAGE=""
 DESCRIBE_STATUS=0
@@ -36,10 +42,8 @@ if [[ "${DESCRIBE_STATUS}" -eq 1 ]]; then
   exit 1
 fi
 if [[ "${DESCRIBE_STATUS}" -eq 2 ]]; then
-  echo "    Cloud Run ${CLOUD_RUN_API_SERVICE} is already absent; skipping deletion_protection apply"
+  echo "    Cloud Run ${CLOUD_RUN_API_SERVICE} is already absent"
   IMAGE="${HELLO_CLOUD_RUN_IMAGE}"
-else
-  run_terraform apply "${IMAGE}" -auto-approve -input=false || true
 fi
 
 echo "==> terraform destroy"

@@ -6,10 +6,18 @@ import logging
 import sys
 from typing import TYPE_CHECKING
 
+from app.utils.request_context import current_request_id
+
 if TYPE_CHECKING:
     from app.core.config import Settings
 
 _CONFIGURED = False
+
+
+class _RequestIdFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.request_id = current_request_id()
+        return True
 
 
 def setup_logging(settings: Settings | None = None) -> None:
@@ -25,9 +33,10 @@ def setup_logging(settings: Settings | None = None) -> None:
 
     level = getattr(logging, settings.log_level.upper(), logging.INFO)
     handler = logging.StreamHandler(sys.stdout)
+    handler.addFilter(_RequestIdFilter())
     handler.setFormatter(
         logging.Formatter(
-            fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+            fmt="%(asctime)s | %(levelname)-8s | %(name)s | rid=%(request_id)s | %(message)s",
             datefmt="%Y-%m-%d %H:%M:%S",
         )
     )
@@ -35,9 +44,9 @@ def setup_logging(settings: Settings | None = None) -> None:
     root = logging.getLogger()
     root.handlers.clear()
     root.addHandler(handler)
+    root.addFilter(_RequestIdFilter())
     root.setLevel(level)
 
-    # Quiet noisy third-party loggers unless debugging
     logging.getLogger("uvicorn.access").setLevel(logging.INFO)
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("google").setLevel(logging.WARNING)

@@ -44,11 +44,6 @@ variable "publisher_service_account_email" {
   type        = string
 }
 
-variable "worker_service_account_email" {
-  description = "Worker runtime SA — subscriber on DLQ pull (optional ops)"
-  type        = string
-}
-
 variable "oidc_audience" {
   description = "OIDC token audience — Cloud Run service URI (no path)"
   type        = string
@@ -72,8 +67,9 @@ variable "labels" {
   default     = {}
 }
 
-data "google_project" "current" {
-  project_id = var.project_id
+variable "project_number" {
+  description = "Stable project number resolved by the root module before service updates"
+  type        = string
 }
 
 resource "google_pubsub_topic" "jobs" {
@@ -146,28 +142,20 @@ resource "google_pubsub_topic_iam_member" "pubsub_dlq_publisher" {
   project = var.project_id
   topic   = google_pubsub_topic.dlq.name
   role    = "roles/pubsub.publisher"
-  member  = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+  member  = "serviceAccount:service-${var.project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
 }
 
 resource "google_pubsub_subscription_iam_member" "pubsub_subscriber" {
   project      = var.project_id
   subscription = google_pubsub_subscription.worker_push.name
   role         = "roles/pubsub.subscriber"
-  member       = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+  member       = "serviceAccount:service-${var.project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
 }
 
 resource "google_service_account_iam_member" "pubsub_token_creator" {
   service_account_id = "projects/${var.project_id}/serviceAccounts/${var.push_service_account_email}"
   role               = "roles/iam.serviceAccountTokenCreator"
-  member             = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
-}
-
-# Worker can pull DLQ for ops/debug
-resource "google_pubsub_subscription_iam_member" "worker_dlq_subscriber" {
-  project      = var.project_id
-  subscription = google_pubsub_subscription.dlq_pull.name
-  role         = "roles/pubsub.subscriber"
-  member       = "serviceAccount:${var.worker_service_account_email}"
+  member             = "serviceAccount:service-${var.project_number}@gcp-sa-pubsub.iam.gserviceaccount.com"
 }
 
 output "topic_id" {

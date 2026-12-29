@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from google.cloud import firestore
 
 from app.core.config import Settings
-from app.schema import JobRecord, JobStatus, JobType
+from app.schema import JobEnvelope, JobRecord, JobStatus, JobType
 from app.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -49,14 +50,17 @@ class FirestoreJobStore:
             job_id=job_id,
             job_type=data.get("job_type", "generate_session_title"),
             user_id=str(data.get("user_id", "")),
-            session_id=str(data.get("session_id", "")),
+            session_id=data.get("session_id"),
+            document_id=data.get("document_id"),
             status=data.get("status", "queued"),
             created_at=data.get("created_at") or datetime.now(UTC),
             updated_at=data.get("updated_at") or datetime.now(UTC),
             attempts=int(data.get("attempts") or 0),
+            attempts_exhausted=bool(data.get("attempts_exhausted", False)),
             lease_expires_at=data.get("lease_expires_at"),
             last_error=data.get("last_error"),
             result_title=data.get("result_title"),
+            fence_token=data.get("fence_token"),
         )
 
     async def create_job(
@@ -65,7 +69,8 @@ class FirestoreJobStore:
         job_id: str,
         job_type: JobType,
         user_id: str,
-        session_id: str,
+        session_id: str | None = None,
+        document_id: str | None = None,
         created_at: datetime | None = None,
     ) -> JobRecord:
         ref = self._job_ref(user_id, job_id)
@@ -81,6 +86,7 @@ class FirestoreJobStore:
                 "job_type": job_type,
                 "user_id": user_id,
                 "session_id": session_id,
+                "document_id": document_id,
                 "status": "queued",
                 "created_at": now,
                 "updated_at": now,
@@ -106,6 +112,8 @@ class FirestoreJobStore:
         user_id: str,
         job_id: str,
         lease_seconds: int = 180,
+        max_attempts: int | None = None,
+        consume_attempt: bool = True,
     ) -> JobRecord | None:
         ref = self._job_ref(user_id, job_id)
 
@@ -125,28 +133,65 @@ class FirestoreJobStore:
                 and record.lease_expires_at > now
             ):
                 return None
+            exhausted = max_attempts is not None and record.attempts >= max_attempts
+            attempts = record.attempts + int(consume_attempt and not exhausted)
             lease_expires = now + timedelta(seconds=lease_seconds)
+            token = uuid.uuid4().hex
             transaction.update(
                 ref,
                 {
                     "status": "running",
-                    "attempts": record.attempts + 1,
+                    "attempts": attempts,
+                    "attempts_exhausted": exhausted,
                     "updated_at": now,
                     "lease_expires_at": lease_expires,
                     "last_error": None,
+                    "fence_token": token,
                 },
             )
             return record.model_copy(
                 update={
                     "status": "running",
-                    "attempts": record.attempts + 1,
+                    "attempts": attempts,
+                    "attempts_exhausted": exhausted,
                     "updated_at": now,
                     "lease_expires_at": lease_expires,
                     "last_error": None,
+                    "fence_token": token,
                 }
             )
 
         return await _claim(self._client.transaction())
+
+    async def renew_lease(
+        self,
+        *,
+        user_id: str,
+        job_id: str,
+        fence_token: str,
+        lease_seconds: int = 180,
+    ) -> bool:
+        ref = self._job_ref(user_id, job_id)
+
+        @firestore.async_transactional
+        async def _renew(transaction: firestore.AsyncTransaction) -> bool:
+            snap = await ref.get(transaction=transaction)
+            if not snap.exists:
+                return False
+            data = snap.to_dict() or {}
+            if data.get("fence_token") != fence_token or data.get("status") != "running":
+                return False
+            now = datetime.now(UTC)
+            transaction.update(
+                ref,
+                {
+                    "lease_expires_at": now + timedelta(seconds=lease_seconds),
+                    "updated_at": now,
+                },
+            )
+            return True
+
+        return await _renew(self._client.transaction())
 
     async def requeue_job(self, *, user_id: str, job_id: str) -> JobRecord:
         ref = self._job_ref(user_id, job_id)
@@ -186,6 +231,7 @@ class FirestoreJobStore:
         status: JobStatus,
         result_title: str | None = None,
         error: str | None = None,
+        fence_token: str | None = None,
     ) -> JobRecord:
         ref = self._job_ref(user_id, job_id)
 
@@ -196,6 +242,11 @@ class FirestoreJobStore:
             if snap.exists:
                 existing = self._from_doc(job_id, data)
                 if existing.status == "succeeded":
+                    return existing
+                if existing.status == "running" and fence_token is None:
+                    logger.warning("Refused unfenced completion of running job_id=%s", job_id)
+                    return existing
+                if fence_token is not None and existing.fence_token and existing.fence_token != fence_token:
                     return existing
             now = datetime.now(UTC)
             updates: dict[str, object] = {
@@ -215,3 +266,48 @@ class FirestoreJobStore:
             return self._from_doc(job_id, merged)
 
         return await _complete(self._client.transaction())
+
+    def _outbox_ref(self, user_id: str, job_id: str) -> firestore.AsyncDocumentReference:
+        safe = job_id.replace("/", "_")
+        return self._client.collection("job_outbox").document(f"{user_id}__{safe}")
+
+    async def put_outbox(self, envelope: JobEnvelope) -> None:
+        await self._outbox_ref(envelope.user_id, envelope.job_id).set(
+            {
+                "sent": False,
+                "user_id": envelope.user_id,
+                "job_id": envelope.job_id,
+                "envelope": envelope.model_dump(mode="json"),
+                "updated_at": datetime.now(UTC),
+            }
+        )
+
+    async def mark_outbox_sent(self, *, user_id: str, job_id: str) -> None:
+        now = datetime.now(UTC)
+        await self._outbox_ref(user_id, job_id).set(
+            {
+                "sent": True,
+                "sent_at": now,
+                "expires_at": now + timedelta(days=7),
+                "updated_at": now,
+            },
+            merge=True,
+        )
+
+    async def list_pending_outbox(self, *, limit: int = 50) -> list[JobEnvelope]:
+        query = self._client.collection("job_outbox").where("sent", "==", False).limit(limit)
+        pending: list[JobEnvelope] = []
+        async for snap in query.stream():
+            data = snap.to_dict() or {}
+            raw = data.get("envelope")
+            if not isinstance(raw, dict):
+                continue
+            pending.append(JobEnvelope.model_validate(raw))
+        return pending
+
+    async def close(self) -> None:
+        close = getattr(self._client, "close", None)
+        if close is not None:
+            result = close()
+            if hasattr(result, "__await__"):
+                await result

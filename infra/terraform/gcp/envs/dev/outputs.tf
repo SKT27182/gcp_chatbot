@@ -59,3 +59,32 @@ output "pubsub_push_endpoint" {
   description = "Worker push endpoint path"
   value       = module.pubsub.push_endpoint
 }
+
+output "ingest_cloud_run_url" {
+  description = "Private ingest worker HTTPS URL (Pub/Sub push target; not for browsers)"
+  value       = module.cloud_run_ingest.service_uri
+}
+
+output "ingest_service_account" {
+  value = module.iam_ingest.service_account_email
+}
+
+output "documents_bucket" {
+  value = module.gcs_documents.bucket_name
+}
+
+output "document_pubsub_topic" {
+  value = module.pubsub_documents.topic_id
+}
+
+output "document_ai_processor" {
+  value = google_document_ai_processor.layout.id
+}
+
+output "vertex_vector_search_enabled" {
+  value = var.enable_vertex_vector_search
+}
+
+output "vertex_vector_index" {
+  value = try(module.vertex_vector_search[0].index_id, "")
+}

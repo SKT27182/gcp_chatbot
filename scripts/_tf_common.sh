@@ -22,6 +22,46 @@ tf_require_project() {
   echo "${project_id}"
 }
 
+validate_local_tfstate_project() {
+  local expected_project="$1"
+  local state_file
+  state_file="$(tf_dir)/terraform.tfstate"
+  [[ -f "${state_file}" ]] || return 0
+  python3 - "${state_file}" "${expected_project}" <<'PY'
+import json
+import sys
+
+state_path, expected = sys.argv[1:3]
+with open(state_path, encoding="utf-8") as handle:
+    state = json.load(handle)
+projects = set()
+for resource in state.get("resources", []):
+    for instance in resource.get("instances", []):
+        attrs = instance.get("attributes") or {}
+        project = attrs.get("project")
+        if isinstance(project, str) and project:
+            projects.add(project)
+wrong = sorted(project for project in projects if project != expected)
+if wrong:
+    raise SystemExit(
+        f"Local Terraform state contains project(s) {wrong}, expected {expected}. "
+        "Refusing to continue."
+    )
+PY
+}
+
+backup_local_tfstate() {
+  local dir state_file backup_dir stamp
+  dir="$(tf_dir)"
+  state_file="${dir}/terraform.tfstate"
+  [[ -f "${state_file}" ]] || return 0
+  backup_dir="${dir}/.state-backups"
+  mkdir -p "${backup_dir}"
+  stamp="$(date +%Y%m%d-%H%M%S)"
+  cp "${state_file}" "${backup_dir}/terraform.tfstate.${stamp}.bak"
+  echo "Backed up local Terraform state to .state-backups/terraform.tfstate.${stamp}.bak"
+}
+
 # App knobs from root .env → Cloud Run. Job enablement/topic/lease stay Terraform-owned.
 build_additional_env_vars() {
   local additional_env_vars="{"
@@ -50,8 +90,8 @@ build_additional_env_vars() {
   _add_var "LOG_LEVEL"
   _add_var "COST_LABEL_APP"
   _add_var "FIREBASE_PROJECT_ID"
-  # JOBS_ENABLED / PUBSUB_TOPIC / JOB_LEASE_SECONDS are Cloud Run / Terraform-owned.
-  # FIRESTORE_DATABASE stays Terraform-owned.
+  # JOBS_ENABLED / PUBSUB_TOPIC / JOB_LEASE_SECONDS / DOCUMENTS_ENABLED /
+  # DOCUMENT_PUBSUB_TOPIC / GCS / Document AI / Vertex index are Cloud Run / Terraform-owned.
 
   additional_env_vars="${additional_env_vars}}"
   echo "${additional_env_vars}"
@@ -150,11 +190,21 @@ run_terraform() {
   shift
   local extra_env
   extra_env="$(build_additional_env_vars)"
-  local project_id region
+  local project_id region cors_origins
   project_id="$(tf_require_project)"
   region="${GCP_REGION:-asia-south1}"
+  cors_origins="${CORS_ALLOWED_ORIGINS:-${CORS_ORIGINS:-}}"
   local dir
   dir="$(tf_dir)"
+
+  if [[ -f "${dir}/backend.hcl" ]]; then
+    echo "This project is configured for local Terraform state; remove stale backend.hcl before continuing." >&2
+    return 1
+  fi
+  validate_local_tfstate_project "${project_id}"
+  if [[ "${action}" == "apply" || "${action}" == "destroy" ]]; then
+    backup_local_tfstate
+  fi
 
   terraform -chdir="${dir}" init -input=false
   terraform -chdir="${dir}" "${action}" \
@@ -162,5 +212,24 @@ run_terraform() {
     -var="region=${region}" \
     -var="cloud_run_image=${image}" \
     -var="additional_env_vars=${extra_env}" \
+    -var="cors_allowed_origins=${cors_origins}" \
     "$@"
+
+  if [[ "${action}" == "apply" ]]; then
+    ensure_firestore_vector_indexes "${project_id}"
+  fi
+}
+
+# Firestore vector indexes are not google_firestore_index resources (Create 409 /
+# Get 404). Idempotent gcloud create after a successful apply.
+ensure_firestore_vector_indexes() {
+  local project_id="${1:-}"
+  if [[ -z "${project_id}" ]]; then
+    project_id="$(tf_require_project)"
+  fi
+  local database
+  database="$(terraform -chdir="$(tf_dir)" output -raw firestore_database)"
+  local script
+  script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ensure_firestore_vector_indexes.sh"
+  bash "${script}" "${project_id}" "${database}"
 }

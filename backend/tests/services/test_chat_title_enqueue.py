@@ -16,12 +16,14 @@ from app.services.title_job_service import TitleJobService, title_job_id
 
 
 class _FakeLLM:
-    async def generate(self, messages, *, system_instruction=None, model=None) -> str:
+    async def generate(self, messages, *, system_instruction=None, model=None, images=None) -> str:
+        _ = images
         return "reply"
 
     async def generate_stream(
-        self, messages, *, system_instruction=None, model=None
+        self, messages, *, system_instruction=None, model=None, images=None
     ) -> AsyncIterator[str]:
+        _ = images
         yield "re"
         yield "ply"
 

@@ -11,4 +11,6 @@ class AuthUser:
     email: str | None = None
     name: str | None = None
     email_verified: bool = True
-
+    auth_time: int | None = None
+    auth_session_hash: str | None = None
+    session_expires_at: float | None = None

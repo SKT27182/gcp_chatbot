@@ -23,8 +23,10 @@ class _FakeLLM:
         messages: list[ChatMessage],
         *,
         system_instruction: str | None = None,
+        model: str | None = None,
+        images=None,
     ) -> str:
-        _ = messages, system_instruction
+        _ = messages, system_instruction, model, images
         return "Sidebar Title"
 
     async def generate_stream(

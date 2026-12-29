@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from typing import Protocol, runtime_checkable
 
-from app.schema import ChatMessage
+from app.schema import ChatMessage, ImagePart
 
 
 @runtime_checkable
@@ -18,6 +18,7 @@ class LLMClient(Protocol):
         *,
         system_instruction: str | None = None,
         model: str | None = None,
+        images: list[ImagePart] | None = None,
     ) -> str:
         """Return assistant text for the given message history."""
         ...
@@ -28,6 +29,9 @@ class LLMClient(Protocol):
         *,
         system_instruction: str | None = None,
         model: str | None = None,
+        images: list[ImagePart] | None = None,
     ) -> AsyncIterator[str]:
         """Yield assistant text deltas for the given message history."""
         ...
+
+    async def close(self) -> None: ...

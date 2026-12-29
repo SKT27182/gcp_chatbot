@@ -31,12 +31,30 @@ variable "labels" {
 }
 
 resource "google_artifact_registry_repository" "docker" {
-  project       = var.project_id
-  location      = var.location
-  repository_id = var.repository_id
-  description   = var.description
-  format        = "DOCKER" # container images (not Maven/npm/etc.)
-  labels        = var.labels
+  project                = var.project_id
+  location               = var.location
+  repository_id          = var.repository_id
+  description            = var.description
+  format                 = "DOCKER" # container images (not Maven/npm/etc.)
+  labels                 = var.labels
+  cleanup_policy_dry_run = false
+
+  cleanup_policies {
+    id     = "keep-recent"
+    action = "KEEP"
+    most_recent_versions {
+      keep_count = 10
+    }
+  }
+
+  cleanup_policies {
+    id     = "delete-older-than-30d"
+    action = "DELETE"
+    condition {
+      tag_state  = "ANY"
+      older_than = "2592000s"
+    }
+  }
 }
 
 output "repository_id" {

@@ -90,8 +90,14 @@ variable "container_args" {
   default     = null
 }
 
+variable "max_instance_request_concurrency" {
+  description = "Max concurrent requests per instance. Ingest should be 1-2."
+  type        = number
+  default     = 80
+}
+
 variable "ingress" {
-  description = "Cloud Run ingress setting"
+  description = "Cloud Run ingress restriction"
   type        = string
   default     = "INGRESS_TRAFFIC_ALL"
 }
@@ -108,9 +114,10 @@ resource "google_cloud_run_v2_service" "api" {
   labels = var.labels
 
   template {
-    service_account = var.service_account_email
-    labels          = var.labels
-    timeout         = var.timeout
+    service_account                  = var.service_account_email
+    labels                           = var.labels
+    timeout                          = var.timeout
+    max_instance_request_concurrency = var.max_instance_request_concurrency
 
     scaling {
       min_instance_count = var.min_instances

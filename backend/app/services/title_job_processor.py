@@ -33,7 +33,7 @@ class TitleJobProcessor:
             job_id=envelope.job_id,
             job_type="generate_session_title",
             user_id=envelope.user_id,
-            session_id=envelope.payload.session_id,
+            session_id=envelope.session_id,
             created_at=envelope.created_at,
         )
         await self._jobs.complete_job(
@@ -53,7 +53,8 @@ class TitleJobProcessor:
         Raises on retryable failures after marking the job failed for this attempt.
         Permanent errors (missing session, unsupported type/schema) ACK without 500.
         """
-        if envelope.job_type != "generate_session_title":
+        session_id = envelope.session_id or ""
+        if envelope.job_type != "generate_session_title" or not session_id:
             logger.warning("Permanent title failure unsupported job_type=%s", envelope.job_type)
             return await self._fail_permanent(envelope, "unsupported_job_type")
         if envelope.schema_version != 1:
@@ -65,7 +66,6 @@ class TitleJobProcessor:
 
         user_id = envelope.user_id
         job_id = envelope.job_id
-        session_id = envelope.payload.session_id
 
         existing = await self._jobs.get_job(user_id=user_id, job_id=job_id)
         if existing is not None and existing.status == "succeeded":
@@ -115,6 +115,7 @@ class TitleJobProcessor:
                     job_id=job_id,
                     status="failed",
                     error="session_not_found",
+                    fence_token=claimed.fence_token,
                 )
                 return "failed_permanent"
             await self._jobs.complete_job(
@@ -122,6 +123,7 @@ class TitleJobProcessor:
                 job_id=job_id,
                 status="succeeded",
                 result_title=title,
+                fence_token=claimed.fence_token,
             )
             logger.info(
                 "Title job succeeded job_id=%s session_id=%s title=%r attempts=%s",
@@ -131,7 +133,7 @@ class TitleJobProcessor:
                 claimed.attempts,
             )
             return "succeeded"
-        except Exception as exc:
+        except Exception:
             logger.exception(
                 "Title job failed job_id=%s session_id=%s attempt=%s",
                 job_id,
@@ -142,6 +144,7 @@ class TitleJobProcessor:
                 user_id=user_id,
                 job_id=job_id,
                 status="failed",
-                error=str(exc) or "title_generation_failed",
+                error="title_generation_failed",
+                fence_token=claimed.fence_token,
             )
             raise

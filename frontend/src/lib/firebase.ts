@@ -1,5 +1,6 @@
 import { initializeApp, type FirebaseApp } from "firebase/app"
 import {
+  connectAuthEmulator,
   getAuth,
   GoogleAuthProvider,
   GithubAuthProvider,
@@ -24,6 +25,7 @@ function configReady(): boolean {
 
 let app: FirebaseApp | null = null
 let auth: Auth | null = null
+let emulatorConnected = false
 
 export function getFirebaseAuth(): Auth {
   if (!configReady()) {
@@ -34,6 +36,13 @@ export function getFirebaseAuth(): Auth {
   if (!app) {
     app = initializeApp(firebaseConfig)
     auth = getAuth(app)
+    const emulatorHost = import.meta.env.VITE_FIREBASE_AUTH_EMULATOR_URL as
+      | string
+      | undefined
+    if (emulatorHost && !emulatorConnected) {
+      connectAuthEmulator(auth, emulatorHost, { disableWarnings: true })
+      emulatorConnected = true
+    }
   }
   return auth!
 }

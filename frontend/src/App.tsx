@@ -47,6 +47,22 @@ function ThemeBoot() {
   return null
 }
 
+function SessionExpiryWarning() {
+  const warning = useAuthStore(s => s.sessionWarning)
+  const user = useAuthStore(s => s.user)
+  const recordActivity = useAuthStore(s => s.recordActivity)
+  const logout = useAuthStore(s => s.logout)
+  if (!user || !warning) return null
+  return (
+    <div role="alert" className="fixed bottom-4 left-1/2 z-50 w-[min(90vw,420px)] -translate-x-1/2 rounded-xl border border-border bg-card p-4 shadow-xl">
+      <p className="text-sm text-foreground">{warning === "idle" ? "Your session will expire soon because of inactivity." : "Your daily session will expire soon. Please sign in again."}</p>
+      <button className="mt-3 rounded-lg bg-primary px-4 py-2 text-sm text-primary-foreground" onClick={warning === "idle" ? recordActivity : () => void logout()}>
+        {warning === "idle" ? "Stay signed in" : "Sign in again"}
+      </button>
+    </div>
+  )
+}
+
 function AuthBoot() {
   const init = useAuthStore((s) => s.init)
   useEffect(() => init(), [init])
@@ -58,6 +74,7 @@ export default function App() {
     <QueryClientProvider client={queryClient}>
       <ThemeBoot />
       <AuthBoot />
+      <SessionExpiryWarning />
       <main className="h-full">
         <ChatPage />
       </main>

@@ -8,5 +8,11 @@ environment = "dev"
 #   make tf-bootstrap   → hello placeholder (first create only)
 #   make tf-apply       → currently deployed Cloud Run digest + root .env app knobs
 #   make deploy-backend → newly built digest + root .env app knobs
-# Do not put JOBS_ENABLED / PUBSUB_TOPIC here — Terraform sets those on Cloud Run.
+# Do not put JOBS_ENABLED / PUBSUB_TOPIC / DOCUMENTS_ENABLED here — Terraform sets those on Cloud Run.
+# cors_allowed_origins is passed from root .env CORS_ALLOWED_ORIGINS (custom SPA domain → GCS bucket CORS).
+# enable_vertex_vector_search = false  # keep false; a deployed index bills ~$70/month
+# enable_monitoring = true # requires monitoring_notification_email; set false for no alerts
+# monitoring_notification_email = "you@example.com"
+# billing_account_id = ""  # setting this enables the optional monthly budget
+# monthly_budget_units = 20
 # secret_ids = ["litellm-api-key"]  # values via make push-secrets (API-key models only)

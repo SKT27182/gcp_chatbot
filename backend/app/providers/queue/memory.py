@@ -20,6 +20,9 @@ class MemoryQueueClient:
             "MemoryQueue published job_id=%s type=%s session_id=%s",
             job.job_id,
             job.job_type,
-            job.payload.session_id,
+            job.session_id or job.document_id,
         )
         return job.job_id
+
+    async def close(self) -> None:
+        return None
